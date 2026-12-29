@@ -6,6 +6,18 @@
 
 ---
 
+## 界面预览
+
+![XSpaceMac 四宫格多标签主界面](./docs/screenshots/main-window.png)
+*四宫格工作区、独立窗格多标签栏、原生统一工具栏、侧边栏暂存架与服务器列表（个人文件名与服务器名称已打码处理）*
+
+<p align="center">
+  <img src="./docs/screenshots/preferences.png" alt="XSpaceMac 偏好设置界面" width="460" />
+</p>
+<p align="center"><em>偏好设置（常规 / 快捷键 / 布局与 NAS / 外观 / 右键菜单 / 7-ZIP / 图标 / 光标）</em></p>
+
+---
+
 ## 核心特性
 
 ### 基础能力（继承并优化自 `xbiceberg/XSpace`）
