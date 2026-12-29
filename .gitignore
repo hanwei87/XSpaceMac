@@ -1,0 +1,29 @@
+# macOS
+.DS_Store
+*.swp
+*.local
+
+# Build output
+build/
+dist/
+*.app/
+*.xcarchive/
+DerivedData/
+/main
+.gemini-task/
+
+# Xcode / Swift
+*.xcuserstate
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# Credentials
+*.pem
+*.p12
+*.mobileprovision
+
+# Release binaries
+XSpace-*.zip
+XSpace-*.dmg
+XSpaceMac-*.zip
+XSpaceMac-*.dmg
