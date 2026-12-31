@@ -899,15 +899,7 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     func sidebarCurrentURL(_ sidebar: SidebarViewController) -> URL { activePane.currentURL }
 
     func sidebarDidRequestAddBookmark(_ sidebar: SidebarViewController) {
-        let url = activePane.currentURL
-        var bookmarks = AppSettings.bookmarks
-        if bookmarks.contains(url) {
-            bookmarks.removeAll { $0 == url }
-        } else {
-            bookmarks.append(url)
-        }
-        AppSettings.bookmarks = bookmarks
-        sidebar.rebuild()
+        AppSettings.addBookmark(activePane.currentURL)
     }
 
     func sidebarDidDropFiles(_ sidebar: SidebarViewController) {

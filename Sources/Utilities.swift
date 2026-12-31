@@ -2174,12 +2174,20 @@ enum FileOperations {
         }
     }
 
-    static func openInTerminal(_ url: URL) {
-        guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-            Dialog.alert(title: L("无法打开终端"), message: L("找不到终端应用"))
+    static func openInTerminal(_ directory: URL, window: NSWindow?) {
+        let workspace = NSWorkspace.shared
+        let terminal = AppSettings.terminalApplicationURL
+            ?? workspace.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        guard let terminal, FileManager.default.fileExists(atPath: terminal.path) else {
+            Dialog.alert(title: L("无法打开终端"), message: L("找不到所选终端应用，请在偏好设置中重新选择。"), window: window)
             return
         }
-        NSWorkspace.shared.open([url], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        workspace.open([directory], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard let error else { return }
+            DispatchQueue.main.async {
+                Dialog.alert(title: L("无法打开终端"), message: error.localizedDescription, window: window)
+            }
+        }
     }
 }
 

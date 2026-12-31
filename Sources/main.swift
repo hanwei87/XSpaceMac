@@ -8,28 +8,29 @@ import QuickLookUI
 
 /// 偏好设置里用于录制快捷键的控件：点击后按下组合键即可保存
 final class ShortcutRecorder: NSView {
-    enum Kind { case screenshot, undo, selectAll }
+    enum Kind: Equatable { case screenshot, undo, selectAll, window }
 
     private let label = NSTextField(labelWithString: "")
     private var readyToRecord = false
     var kind: Kind = .screenshot { didSet { updateDisplay() } }
 
-    /// 当前控件对应的快捷键：截图 / 撤销 / 全选
-    private var shortcut: KeyShortcut {
-        get {
-            switch kind {
-            case .screenshot: return AppSettings.screenshotShortcut
-            case .undo: return AppSettings.undoShortcut
-            case .selectAll: return AppSettings.selectAllShortcut
-            }
+    private var shortcut: KeyShortcut? {
+        switch kind {
+        case .screenshot: return AppSettings.screenshotShortcut
+        case .undo: return AppSettings.undoShortcut
+        case .selectAll: return AppSettings.selectAllShortcut
+        case .window: return AppSettings.windowShortcut
         }
-        set {
-            switch kind {
-            case .screenshot: AppSettings.screenshotShortcut = newValue
-            case .undo: AppSettings.undoShortcut = newValue
-            case .selectAll: AppSettings.selectAllShortcut = newValue
-            }
+    }
+
+    private func save(_ shortcut: KeyShortcut) -> Bool {
+        switch kind {
+        case .screenshot: AppSettings.screenshotShortcut = shortcut
+        case .undo: AppSettings.undoShortcut = shortcut
+        case .selectAll: AppSettings.selectAllShortcut = shortcut
+        case .window: return appDelegate.windowHotKeys.set(shortcut)
         }
+        return true
     }
 
     override var acceptsFirstResponder: Bool { readyToRecord }
@@ -82,31 +83,43 @@ final class ShortcutRecorder: NSView {
             return
         }
         let flags = event.modifierFlags.intersection([.command, .option, .shift, .control])
-        guard !flags.isEmpty else { // 至少需要一个修饰键，避免影响正常输入
+        guard !flags.isEmpty else {
             NSSound.beep()
             return
         }
-        let character = (event.charactersIgnoringModifiers?.uppercased().first).map(String.init)
+        if case .window = kind, flags == [.shift] {
+            Dialog.alert(title: L("需要其他修饰键"), message: L("全局快捷键须包含 Control、Option 或 Command。"), window: window)
+            return
+        }
+        let character = event.characters(byApplyingModifiers: [])?.uppercased().first
+        let title = character.flatMap { $0.isLetter || $0.isNumber || $0.isPunctuation || $0.isSymbol ? String($0) : nil }
             ?? Self.keyName(for: event.keyCode)
-        let newShortcut = KeyShortcut(keyCode: event.keyCode, modifiers: flags.rawValue, keyTitle: character)
-        // 三个可自定义快捷键之间统一做冲突检查
-        let others: [(Kind, KeyShortcut)] = [
-            (.screenshot, AppSettings.screenshotShortcut),
-            (.undo, AppSettings.undoShortcut),
-            (.selectAll, AppSettings.selectAllShortcut)
+        record(KeyShortcut(keyCode: event.keyCode, modifiers: flags.rawValue, keyTitle: title))
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        keyDown(with: event)
+        return true
+    }
+
+    func record(_ shortcut: KeyShortcut) {
+        var bindings: [(Kind, String, KeyShortcut)] = [
+            (.screenshot, L("截图"), AppSettings.screenshotShortcut),
+            (.undo, L("撤销"), AppSettings.undoShortcut),
+            (.selectAll, L("全选"), AppSettings.selectAllShortcut)
         ]
-        if let conflict = others.first(where: { $0.0 != kind && newShortcut.conflicts(with: $0.1) }) {
-            NSSound.beep()
-            let owner: String
-            switch conflict.0 {
-            case .screenshot: owner = L("截图")
-            case .undo: owner = L("撤销")
-            case .selectAll: owner = L("全选")
-            }
+        if let binding = AppSettings.windowShortcut {
+            bindings.append((.window, L("唤出 / 隐藏"), binding))
+        }
+        if let (_, owner, _) = bindings.first(where: { $0.0 != kind && shortcut.conflicts(with: $0.2) }) {
             Dialog.alert(title: L("快捷键冲突"), message: L("该组合键已分配给「\(owner)」，请换一个。"), window: window)
             return
         }
-        shortcut = newShortcut
+        guard save(shortcut) else {
+            Dialog.alert(title: L("无法注册全局快捷键"), message: L("系统或其他应用可能正在使用该组合键，请换一个。"), window: window)
+            return
+        }
         window?.makeFirstResponder(nil)
         updateDisplay()
     }
@@ -115,10 +128,16 @@ final class ShortcutRecorder: NSView {
 
     private func updateDisplay() {
         let active = window?.firstResponder === self
-        label.stringValue = active ? L("按下快捷键…") : shortcut.displayString
-        layer?.borderColor = active
-            ? NSColor.controlAccentColor.cgColor
-            : NSColor.separatorColor.cgColor
+        let value = shortcut?.displayString ?? L("未设置")
+        let unavailable: Bool
+        if kind == .window {
+            unavailable = shortcut != nil && !appDelegate.windowHotKeys.isRegistered
+        } else {
+            unavailable = false
+        }
+        label.stringValue = active ? L("按下快捷键…") : (unavailable ? L("\(value)（不可用）") : value)
+        setAccessibilityLabel(label.stringValue)
+        layer?.borderWidth = active ? 2 : 1
     }
 
     private static func keyName(for code: UInt16) -> String {
@@ -126,6 +145,8 @@ final class ShortcutRecorder: NSView {
             36: "↩", 48: "⇥", 49: L("空格"), 51: "⌫", 53: "Esc",
             123: "←", 124: "→", 125: "↓", 126: "↑", 144: "F2"
         ]
+        let functionKeys: [UInt16] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+        if let index = functionKeys.firstIndex(of: code) { return "F\(index + 1)" }
         return names[code] ?? L("键码\(code)")
     }
 }
@@ -438,7 +459,7 @@ final class ContextMenuSettingsView: NSView, NSTableViewDataSource, NSTableViewD
     }
 }
 
-/// 偏好设置「常规」里的快速访问列表：调整顺序、添加 / 移除目录
+/// 偏好设置「常规」里的书签列表：调整顺序、添加 / 移除目录
 final class QuickAccessSettingsView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let tableView = NSTableView()
     private let scrollView = NSScrollView()
@@ -494,6 +515,17 @@ final class QuickAccessSettingsView: NSView, NSTableViewDataSource, NSTableViewD
         [addButton, removeButton, upButton, downButton, resetButton].forEach { addSubview($0) }
 
         reload(selecting: 0)
+        NotificationCenter.default.addObserver(self, selector: #selector(bookmarksChanged),
+                                               name: .xspaceBookmarksChanged, object: nil)
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func bookmarksChanged() {
+        let row = tableView.selectedRow
+        let selected = items.indices.contains(row) ? items[row].path : nil
+        let index = selected.flatMap { path in AppSettings.quickAccessItems.firstIndex { $0.path == path } }
+        reload(selecting: index)
     }
 
     private func configure(_ button: NSButton, title: String, action: Selector, width: CGFloat) {
@@ -562,8 +594,8 @@ final class QuickAccessSettingsView: NSView, NSTableViewDataSource, NSTableViewD
 
     @objc private func addFolder() {
         let panel = NSOpenPanel()
-        panel.title = L("添加到快速访问")
-        panel.message = L("选择要显示在侧边栏「快速访问」里的文件夹")
+        panel.title = L("添加书签")
+        panel.message = L("选择要显示在侧边栏书签中的文件夹")
         panel.prompt = L("添加")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -572,10 +604,9 @@ final class QuickAccessSettingsView: NSView, NSTableViewDataSource, NSTableViewD
             guard let self, response == .OK else { return }
             var lastIndex: Int?
             for url in panel.urls {
-                let path = url.standardizedFileURL.path
-                guard !self.items.contains(where: { $0.path == path }) else { continue }
-                let title = url.lastPathComponent.isEmpty ? path : url.lastPathComponent
-                self.items.append(QuickAccessItem(title: title, path: path, icon: "folder"))
+                let path = AppSettings.bookmarkPath(url.path)
+                guard !self.items.contains(where: { AppSettings.bookmarkPath($0.path) == path }) else { continue }
+                self.items.append(QuickAccessItem(title: url.lastPathComponent, path: url.path, icon: "folder"))
                 lastIndex = self.items.count - 1
             }
             if lastIndex != nil { self.persist(selecting: lastIndex) }
@@ -639,7 +670,7 @@ final class QuickAccessSettingsView: NSView, NSTableViewDataSource, NSTableViewD
         }
         let item = items[row]
         let isName = tableColumn.identifier.rawValue == "name"
-        cell.textField?.stringValue = isName ? L(item.title) : item.path
+        cell.textField?.stringValue = isName ? item.displayTitle : item.path
         cell.textField?.textColor = isName ? .labelColor : .secondaryLabelColor
         return cell
     }
@@ -705,6 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private weak var mainWindow: NSWindow?
     private var preferencesWindow: NSWindow?
     private weak var bookmarksMenuRef: NSMenu?
+    let windowHotKeys = WindowHotKeys()
     private var lastHorizontalSwipe = Date.distantPast
     private var globalScreenshotMonitor: Any?
     private var screenshotHotKeyRef: EventHotKeyRef?
@@ -726,16 +758,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var screenshotRecorder: ShortcutRecorder?
     private var undoRecorder: ShortcutRecorder?
     private var selectAllRecorder: ShortcutRecorder?
+    private weak var windowShortcutRecorder: ShortcutRecorder?
     private var undoLimitSlider: NSSlider?
     private var undoLimitLabel: NSTextField?
     private weak var undoMenuItem: NSMenuItem?
     private weak var selectAllMenuItem: NSMenuItem?
     private var screenshotDirectoryLabel: NSTextField?
+    private weak var terminalApplicationLabel: NSTextField?
+    private weak var defaultFileManagerLabel: NSTextField?
+    private var changingDefaultFileManager = false
     private var accessibilityButton: NSButton?
     /// 「布局」页的单选按钮，切换时手动互斥
     private var layoutRadios: [NSButton] = []
     /// 偏好设置的标签容器，布局变化时用它重建「外观」页
-    private weak var preferencesTabs: NSTabView?
+    private weak var preferencesView: PreferencesView?
     /// 「外观」页的滚动内容根视图：壁纸状态文字按 tag 从这里查找刷新
     private weak var preferencesDocumentView: NSView?
     /// 只有用户从“彻底退出”入口调用时才允许真正结束进程
@@ -864,7 +900,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // 触发一次右键菜单迁移，确保新版本新增的菜单项对老用户可见
         _ = AppSettings.contextMenuItems
         buildMainMenu()
+        windowHotKeys.onRelease = { [weak self] in
+            guard let self else { return }
+            if NSApp.isActive, let recorder = NSApp.keyWindow?.firstResponder as? ShortcutRecorder,
+               let shortcut = AppSettings.windowShortcut {
+                recorder.record(shortcut)
+                return
+            }
+            if NSApp.isActive, NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeKey && !$0.isMiniaturized }) {
+                self.hideToBackground()
+            } else {
+                self.showMainWindow()
+            }
+        }
+        windowHotKeys.start()
         _ = createWindow()
+        FinderFavorites.refresh { favorites in
+            if let favorites { AppSettings.importFinderFavoritesOnFirstRead(favorites) }
+        }
         // 登录项自启：完全隐藏到后台（Dock 最小化区不留窗口缩略图），不抢前台焦点。
         // 手动打开则正常置前。
         // 光标主题：先于隐藏/置前执行——需要有效的 CGS/WindowServer 连接才能注册光标。
@@ -935,6 +988,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self = self else { return event }
+            if NSApp.keyWindow?.firstResponder is ShortcutRecorder { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
             let controller = self.currentController()
@@ -1174,21 +1228,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let handler: EventHandlerUPP = { _, _, _ -> OSStatus in
-            DispatchQueue.main.async { appDelegate.fireScreenshotHotKey() }
+        let handler: EventHandlerUPP = { _, event, _ -> OSStatus in
+            guard let event else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                           EventParamType(typeEventHotKeyID), nil, MemoryLayout.size(ofValue: id), nil, &id)
+            guard status == noErr, id.signature == 0x58535043, id.id == 1 else { return OSStatus(eventNotHandledErr) }
+            DispatchQueue.main.async {
+                if let recorder = NSApp.keyWindow?.firstResponder as? ShortcutRecorder {
+                    recorder.record(AppSettings.screenshotShortcut)
+                } else {
+                    appDelegate.fireScreenshotHotKey()
+                }
+            }
             return noErr
         }
         InstallEventHandler(GetApplicationEventTarget(), handler, 1, &eventType, nil, &screenshotHotKeyHandler)
 
         let shortcut = AppSettings.screenshotShortcut
-        var carbonMods: UInt32 = 0
-        let flags = NSEvent.ModifierFlags(rawValue: shortcut.modifiers)
-        if flags.contains(.command) { carbonMods |= UInt32(cmdKey) }
-        if flags.contains(.shift) { carbonMods |= UInt32(shiftKey) }
-        if flags.contains(.option) { carbonMods |= UInt32(optionKey) }
-        if flags.contains(.control) { carbonMods |= UInt32(controlKey) }
         let hotKeyID = EventHotKeyID(signature: OSType(0x58535043), id: UInt32(1)) // 'XSPC'
-        RegisterEventHotKey(UInt32(shortcut.keyCode), carbonMods, hotKeyID,
+        RegisterEventHotKey(UInt32(shortcut.keyCode), shortcut.carbonModifiers, hotKeyID,
                             GetApplicationEventTarget(), 0, &screenshotHotKeyRef)
     }
 
@@ -1305,7 +1364,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func fireScreenshotHotKey() {
         // 录制快捷键期间屏蔽，避免按下组合键时被录制与截图同时响应
-        guard Date() > suppressScreenshotUntil else { return }
+        guard Date() > suppressScreenshotUntil, !(NSApp.keyWindow?.firstResponder is ShortcutRecorder) else { return }
+        if windowHotKeys.isRegistered, AppSettings.windowShortcut?.conflicts(with: AppSettings.screenshotShortcut) == true {
+            return
+        }
         let now = Date()
         guard now.timeIntervalSince(lastScreenshotFire) > 0.35 else { return }
         lastScreenshotFire = now
@@ -1581,6 +1643,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(withTitle: L("关于 XSpace"), action: #selector(showAbout), keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: L("偏好设置…"), action: #selector(showPreferences), keyEquivalent: ",").target = self
+        menu.addItem(withTitle: L("设为默认文件管理器…"), action: #selector(makeDefaultFileManager),
+                     keyEquivalent: "").target = self
         menu.addItem(.separator())
         menu.addItem(withTitle: L("隐藏 XSpace"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h").target = NSApp
         menu.addItem(withTitle: L("隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").target = NSApp
@@ -1729,11 +1793,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func menuNeedsUpdate(_ menu: NSMenu) {
         if menu === bookmarksMenuRef {
             menu.items.filter { $0.tag == 700 }.forEach { menu.removeItem($0) }
-            for (index, url) in AppSettings.bookmarks.enumerated() {
-                let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openBookmark(_:)), keyEquivalent: "")
+            for bookmark in AppSettings.quickAccessItems {
+                let item = NSMenuItem(title: bookmark.displayTitle, action: #selector(openBookmark(_:)), keyEquivalent: "")
                 item.target = self
-                item.representedObject = url
-                item.tag = 700 + index
+                item.representedObject = bookmark.url
+                item.tag = 700
                 menu.addItem(item)
             }
         }
@@ -1871,39 +1935,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if let preferencesWindow {
             // 期间布局可能变过，重新生成「外观」页保证窗格行数正确
             rebuildPaneDependentTabs()
-            preferencesWindow.makeKeyAndOrderFront(nil)
+            showCenteredPreferences(preferencesWindow)
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 610),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 770, height: 658),
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
-        // 代码创建的窗口默认 isReleasedWhenClosed = true，关闭时会被释放，
-        // 之后再访问 preferencesWindow 就会访问已释放对象导致崩溃，这里必须关掉。
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 756, height: 425)
         window.title = L("偏好设置")
-        window.center()
 
-        let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 560, height: 610))
-        tabs.addTabViewItem(generalTabItem())
-        tabs.addTabViewItem(shortcutsTabItem())
-        tabs.addTabViewItem(layoutTabItem())
-        tabs.addTabViewItem(appearanceTabItem())
-        tabs.addTabViewItem(contextMenuTabItem())
-        tabs.addTabViewItem(sevenZipTabItem())
-        tabs.addTabViewItem(iconsTabItem())
-        tabs.addTabViewItem(mousecapeTabItem())
-        window.contentView = tabs
-
-        preferencesTabs = tabs
+        let pages = [
+            generalTabItem(), shortcutsTabItem(), layoutTabItem(), appearanceTabItem(),
+            contextMenuTabItem(), sevenZipTabItem(), iconsTabItem(), mousecapeTabItem()
+        ]
+        let preferences = PreferencesView(frame: window.contentView?.bounds ?? .zero, pages: pages)
+        window.contentView = preferences
+        preferencesView = preferences
         preferencesWindow = window
-        if let tabID = ProcessInfo.processInfo.environment["XSPACE_PREFS_TAB"],
-           let target = tabs.tabViewItems.first(where: { ($0.identifier as? String) == tabID }) {
-            tabs.selectTabViewItem(target)
+        if let id = ProcessInfo.processInfo.environment["XSPACE_PREFS_TAB"] {
+            preferences.select(id: id)
         }
         updatePreferenceLabels()
+        showCenteredPreferences(window)
+    }
+
+    private func showCenteredPreferences(_ window: NSWindow) {
+        if window.attachedSheet == nil, let screen = NSApp.keyWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first {
+            let visible = screen.visibleFrame
+            let size = NSSize(width: min(visible.width, window.frame.width),
+                              height: min(visible.height, window.frame.height))
+            let frame = NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                               width: size.width, height: size.height)
+            window.setFrame(frame, display: true)
+        }
+        refreshDefaultFileManagerLabel()
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -2061,8 +2130,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let controlX: CGFloat = 116
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
-        // 可录制快捷键（截图 / 撤销 / 当前窗口全选）
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 320, width: cardW, height: 164)))
+        // 可录制快捷键
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 252, width: cardW, height: 232)))
         let title = makeLabel(L("快捷键"), frame: NSRect(x: labelX, y: 458, width: labelW, height: 20), alignment: .right)
         title.font = titleFont
         view.addSubview(title)
@@ -2101,8 +2170,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         selectAllNote.textColor = .tertiaryLabelColor
         view.addSubview(selectAllNote)
 
+        view.addSubview(makeLabel(L("唤出 / 隐藏"), frame: NSRect(x: labelX - 8, y: 324, width: labelW + 8, height: 20),
+                                  alignment: .right))
+        let windowRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 320, width: 180, height: 26))
+        windowRecorder.kind = .window
+        view.addSubview(windowRecorder)
+        windowShortcutRecorder = windowRecorder
+
+        let clear = NSButton(title: L("清除"), target: self, action: #selector(clearWindowShortcut))
+        clear.frame = NSRect(x: 306, y: 320, width: 76, height: 26)
+        clear.bezelStyle = .rounded
+        clear.setAccessibilityLabel(L("清除唤出和隐藏快捷键"))
+        view.addSubview(clear)
+        let windowHint = makeLabel(L("全局生效，再按一次隐藏"), frame: NSRect(x: controlX, y: 287, width: 380, height: 20))
+        windowHint.font = NSFont.systemFont(ofSize: 11)
+        view.addSubview(windowHint)
+
         let accessButton = NSButton(title: "", target: self, action: #selector(requestAccessibility))
-        accessButton.frame = NSRect(x: controlX, y: 324, width: 310, height: 24)
+        accessButton.frame = NSRect(x: controlX, y: 256, width: 310, height: 24)
         accessButton.bezelStyle = .rounded
         accessButton.font = NSFont.systemFont(ofSize: 11)
         view.addSubview(accessButton)
@@ -2110,43 +2195,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         refreshAccessibilityButton()
 
         // 撤销步数
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 204, width: cardW, height: 108)))
-        let undoTitle = makeLabel(L("撤销历史"), frame: NSRect(x: labelX, y: 282, width: labelW, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 136, width: cardW, height: 108)))
+        let undoTitle = makeLabel(L("撤销历史"), frame: NSRect(x: labelX, y: 214, width: labelW, height: 20), alignment: .right)
         undoTitle.font = titleFont
         view.addSubview(undoTitle)
-        view.addSubview(makeLabel(L("最多步数"), frame: NSRect(x: labelX, y: 248, width: labelW, height: 20), alignment: .right))
+        view.addSubview(makeLabel(L("最多步数"), frame: NSRect(x: labelX, y: 180, width: labelW, height: 20), alignment: .right))
         let slider = makeSlider(min: 1, max: 20, value: Double(AppSettings.undoLimit),
-                                frame: NSRect(x: controlX, y: 246, width: 260, height: 20),
+                                frame: NSRect(x: controlX, y: 178, width: 260, height: 20),
                                 action: #selector(undoLimitChanged(_:)), tag: 0)
         slider.isContinuous = true
         view.addSubview(slider)
         undoLimitSlider = slider
-        let value = makeValueLabel(frame: NSRect(x: 392, y: 248, width: 44, height: 20))
+        let value = makeValueLabel(frame: NSRect(x: 392, y: 180, width: 44, height: 20))
         value.stringValue = "\(AppSettings.undoLimit)"
         view.addSubview(value)
         undoLimitLabel = value
-        let limitHint = makeLabel(L("默认 5 步，最多 20 步；修改后立即生效"), frame: NSRect(x: controlX, y: 222, width: 400, height: 20))
+        let limitHint = makeLabel(L("默认 5 步，最多 20 步；修改后立即生效"), frame: NSRect(x: controlX, y: 154, width: 400, height: 20))
         limitHint.font = NSFont.systemFont(ofSize: 11)
         limitHint.textColor = .secondaryLabelColor
         view.addSubview(limitHint)
 
         // 图标缩放修饰键
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 52, width: cardW, height: 138)))
-        let zoomTitle = makeLabel(L("图标缩放"), frame: NSRect(x: labelX, y: 160, width: labelW, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 5, width: cardW, height: 117)))
+        let zoomTitle = makeLabel(L("图标缩放"), frame: NSRect(x: labelX, y: 97, width: labelW, height: 20), alignment: .right)
         zoomTitle.font = titleFont
         view.addSubview(zoomTitle)
-        view.addSubview(makeLabel(L("滚轮修饰键"), frame: NSRect(x: labelX, y: 128, width: labelW, height: 20), alignment: .right))
-        let modifier = ModifierRecorder(frame: NSRect(x: controlX, y: 124, width: 180, height: 26))
+        view.addSubview(makeLabel(L("滚轮修饰键"), frame: NSRect(x: labelX, y: 67, width: labelW, height: 20), alignment: .right))
+        let modifier = ModifierRecorder(frame: NSRect(x: controlX, y: 63, width: 180, height: 26))
         view.addSubview(modifier)
         modifierRecorder = modifier
         let modifierHint = makeLabel(L("点击方框后按下 ⌃ / ⌥ / ⇧ / ⌘ 即可更换；在窗格内按住它滚动滚轮可缩放图标"),
-                                     frame: NSRect(x: controlX, y: 100, width: 400, height: 20))
+                                     frame: NSRect(x: controlX, y: 38, width: 400, height: 20))
         modifierHint.font = NSFont.systemFont(ofSize: 11)
         modifierHint.textColor = .secondaryLabelColor
         view.addSubview(modifierHint)
 
         let reset = NSButton(title: L("恢复默认快捷键"), target: self, action: #selector(resetShortcutDefaults))
-        reset.frame = NSRect(x: controlX, y: 64, width: 130, height: 26)
+        reset.frame = NSRect(x: controlX, y: 7, width: 155, height: 26)
         reset.bezelStyle = .rounded
         view.addSubview(reset)
         return view
@@ -2178,12 +2263,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         undoLimitLabel?.stringValue = "\(AppSettings.undoLimit)"
     }
 
+    @objc private func clearWindowShortcut() {
+        windowHotKeys.set(nil)
+        windowShortcutRecorder?.refresh()
+    }
+
     @objc private func resetShortcutDefaults() {
         AppSettings.screenshotShortcut = .defaultScreenshot
         AppSettings.undoShortcut = .defaultUndo
         AppSettings.selectAllShortcut = .defaultSelectAll
         AppSettings.iconResizeModifier = .control
         AppSettings.undoLimit = 5
+        if !windowHotKeys.set(.defaultWindowToggle) {
+            Dialog.alert(title: L("无法注册全局快捷键"), message: L("系统或其他应用可能正在使用该组合键，请换一个。"),
+                         window: preferencesWindow)
+        }
+        windowShortcutRecorder?.refresh()
         screenshotRecorder?.refresh()
         undoRecorder?.refresh()
         selectAllRecorder?.refresh()
@@ -2272,19 +2367,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     /// 布局切换后重建「外观」页，让窗格行数跟随当前布局
     private func rebuildPaneDependentTabs() {
-        guard let tabs = preferencesTabs else { return }
-        for item in tabs.tabViewItems where (item.identifier as? String) == "appearance" {
-            item.view = makeAppearancePage()
-        }
-        if let selected = tabs.selectedTabViewItem {
-            tabs.selectTabViewItem(selected)
-        }
+        guard let preferencesView else { return }
+        preferencesView.replacePage(id: "appearance", with: makeAppearancePage())
         updatePreferenceLabels()
     }
 
     private func generalTabItem() -> NSTabViewItem {
         // 内容比视口高一点，给合并卡片（磁盘容量 / Language / 截图）留完整空间
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 570))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 640))
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let rowFont = NSFont.systemFont(ofSize: 13)
 
@@ -2297,6 +2387,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let rightEdge: CGFloat = 516      // 控件列右边界
         let rowH: CGFloat = 26            // 主控件行高
         let labelInset: CGFloat = 3       // 20pt 标签在 26pt 行内垂直居中
+
+        // 当前用户的系统文件夹关联。
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 575, width: cardW, height: 59)))
+        view.addSubview(makeLabel(L("默认文件管理器"), frame: NSRect(x: labelX, y: 598, width: labelW, height: 20),
+                                  alignment: .right))
+        let makeDefault = NSButton(title: L("设为 XSpaceMac…"), target: self, action: #selector(makeDefaultFileManager))
+        makeDefault.frame = NSRect(x: controlX, y: 599, width: 136, height: rowH)
+        makeDefault.bezelStyle = .rounded
+        view.addSubview(makeDefault)
+        let restoreFinder = NSButton(title: L("恢复访达…"), target: self, action: #selector(restoreFinderAsDefault))
+        restoreFinder.frame = NSRect(x: controlX + 142, y: 599, width: 124, height: rowH)
+        restoreFinder.bezelStyle = .rounded
+        view.addSubview(restoreFinder)
+        let defaultLabel = makeLabel("", frame: NSRect(x: controlX, y: 578, width: rightEdge - controlX, height: 17))
+        defaultLabel.font = .systemFont(ofSize: 11)
+        defaultLabel.lineBreakMode = .byTruncatingTail
+        defaultFileManagerLabel = defaultLabel
+        view.addSubview(defaultLabel)
 
         // 卡片一：磁盘容量 / Language / 截图保存目录（y 406...564，高 158）
         view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 406, width: cardW, height: 158)))
@@ -2312,7 +2420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         capacityPopup.target = self
         capacityPopup.action = #selector(changeSidebarCapacityMode(_:))
         view.addSubview(capacityPopup)
-        let capacityHint = makeLabel(L("侧边栏磁盘名称右侧显示可用或已使用容量"),
+        let capacityHint = makeLabel(L("侧边栏显示已用百分比及所选容量"),
                                      frame: NSRect(x: controlX, y: capacityRowY - 18, width: rightEdge - controlX, height: 15))
         capacityHint.font = NSFont.systemFont(ofSize: 11)
         capacityHint.textColor = .tertiaryLabelColor
@@ -2357,8 +2465,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         view.addSubview(directoryLabel)
         screenshotDirectoryLabel = directoryLabel
 
-        // 卡片二：文件操作（y 288...390，高 102）—— 标题与三行复选框同栏
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 288, width: cardW, height: 102)))
+        // 卡片二：文件操作与终端应用
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 254, width: cardW, height: 136)))
         let fileTitle = makeLabel(L("文件操作"), frame: NSRect(x: labelX, y: 356, width: labelW, height: 20), alignment: .right)
         fileTitle.font = rowFont
         view.addSubview(fileTitle)
@@ -2381,25 +2489,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         showExt.state = !AppSettings.hideKnownExtensions ? .on : .off
         [hidden, confirm, confirmDelete, sidebar, showExt].forEach { view.addSubview($0) }
 
-        // 卡片三：快速访问（y 16...274，高 258）
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 16, width: cardW, height: 258)))
-        let quickTitle = makeLabel(L("快速访问"), frame: NSRect(x: labelX, y: 242, width: 100, height: 20))
+        let terminalRowY: CGFloat = 262
+        view.addSubview(makeLabel(L("终端应用"), frame: NSRect(x: labelX, y: terminalRowY + labelInset, width: labelW, height: 20), alignment: .right))
+        let chooseTerminal = NSButton(title: L("选择…"), target: self, action: #selector(chooseTerminalApplication))
+        chooseTerminal.frame = NSRect(x: controlX, y: terminalRowY, width: 80, height: rowH)
+        chooseTerminal.bezelStyle = .rounded
+        view.addSubview(chooseTerminal)
+        let defaultTerminal = NSButton(title: L("默认"), target: self, action: #selector(resetTerminalApplication))
+        defaultTerminal.frame = NSRect(x: controlX + 88, y: terminalRowY, width: 74, height: rowH)
+        defaultTerminal.bezelStyle = .rounded
+        view.addSubview(defaultTerminal)
+        let terminalLabel = makeLabel("", frame: NSRect(x: controlX + 170, y: terminalRowY + labelInset, width: rightEdge - controlX - 170, height: 20))
+        terminalLabel.lineBreakMode = .byTruncatingMiddle
+        view.addSubview(terminalLabel)
+        terminalApplicationLabel = terminalLabel
+        refreshTerminalApplicationLabel()
+
+        // 卡片三：侧边栏书签
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 16, width: cardW, height: 226)))
+        let quickTitle = makeLabel(L("书签"), frame: NSRect(x: labelX, y: 212, width: 100, height: 20))
         quickTitle.font = titleFont
         view.addSubview(quickTitle)
         let quickHint = makeLabel(L("选中后可用「上移 / 下移」调整侧边栏顺序"),
-                                  frame: NSRect(x: 180, y: 242, width: rightEdge - 180, height: 20),
+                                  frame: NSRect(x: 180, y: 212, width: rightEdge - 180, height: 20),
                                   alignment: .right)
         quickHint.font = NSFont.systemFont(ofSize: 11)
-        quickHint.textColor = .tertiaryLabelColor
+        quickHint.textColor = .secondaryLabelColor
         view.addSubview(quickHint)
 
-        let quickView = QuickAccessSettingsView(frame: NSRect(x: labelX, y: 64, width: rightEdge - labelX, height: 168))
+        let quickView = QuickAccessSettingsView(frame: NSRect(x: labelX, y: 64, width: rightEdge - labelX, height: 140))
         view.addSubview(quickView)
 
         let reset = NSButton(title: L("恢复默认目录"), target: self, action: #selector(resetFromPreferences))
         reset.frame = NSRect(x: labelX, y: 26, width: 160, height: 26)
         reset.bezelStyle = .rounded
         view.addSubview(reset)
+
+        let importFavorites = NSButton(title: L("从访达导入…"), target: self, action: #selector(importFinderFavorites))
+        importFavorites.frame = NSRect(x: 190, y: 26, width: 145, height: 26)
+        importFavorites.bezelStyle = .rounded
+        view.addSubview(importFavorites)
 
         let version = makeLabel("XSpaceMac \(Self.appVersion)", frame: NSRect(x: 340, y: 31, width: rightEdge - 340, height: 16),
                                 alignment: .right)
@@ -2878,6 +3007,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func changeSidebarCapacityMode(_ sender: NSPopUpButton) {
         AppSettings.sidebarCapacityMode = sender.indexOfSelectedItem == 1 ? .used : .available
+    }
+
+    @objc private func importFinderFavorites() {
+        FinderFavorites.refresh { [weak self] favorites in
+            guard let favorites else {
+                Dialog.alert(title: L("无法读取访达收藏"), message: L("当前没有可读取的访达收藏记录。"), window: self?.preferencesWindow)
+                return
+            }
+            AppSettings.mergeFinderFavorites(favorites)
+        }
+    }
+
+    @objc private func makeDefaultFileManager() { changeDefaultFileManager(toFinder: false) }
+
+    @objc private func restoreFinderAsDefault() { changeDefaultFileManager(toFinder: true) }
+
+    private func changeDefaultFileManager(toFinder: Bool) {
+        guard !changingDefaultFileManager else { return }
+        let target = toFinder ? L("访达") : "XSpaceMac"
+        let alert = NSAlert()
+        alert.messageText = L("将 \(target) 设为默认文件管理器？")
+        alert.informativeText = L("这会切换支持系统文件定位的应用使用的文件管理器，并请求 macOS 更新文件夹的默认打开方式。")
+        alert.addButton(withTitle: L("设为默认"))
+        alert.addButton(withTitle: L("取消"))
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            self.changingDefaultFileManager = true
+            let completion: (DefaultFileManager.Change) -> Void = { [weak self] change in
+                guard let self else { return }
+                self.changingDefaultFileManager = false
+                self.refreshDefaultFileManagerLabel()
+                Dialog.alert(title: change.title, message: change.summary, window: NSApp.keyWindow ?? self.preferencesWindow)
+            }
+            if toFinder { DefaultFileManager.setToFinder(completion: completion) }
+            else { DefaultFileManager.setToXSpace(completion: completion) }
+        }
+        if let window = NSApp.keyWindow { alert.beginSheetModal(for: window, completionHandler: finish) }
+        else { finish(alert.runModal()) }
+    }
+
+    private func refreshDefaultFileManagerLabel() {
+        let status = DefaultFileManager.statusText
+        defaultFileManagerLabel?.stringValue = status
+        defaultFileManagerLabel?.toolTip = status
+    }
+
+    @objc private func chooseTerminalApplication() {
+        guard let preferencesWindow else { return }
+        let panel = NSOpenPanel()
+        panel.title = L("选择终端应用")
+        panel.prompt = L("选择")
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = AppSettings.terminalApplicationURL?.deletingLastPathComponent()
+            ?? URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.beginSheetModal(for: preferencesWindow) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            AppSettings.terminalApplicationURL = url
+            self?.refreshTerminalApplicationLabel()
+        }
+    }
+
+    @objc private func resetTerminalApplication() {
+        AppSettings.terminalApplicationURL = nil
+        refreshTerminalApplicationLabel()
+    }
+
+    private func refreshTerminalApplicationLabel() {
+        let url = AppSettings.terminalApplicationURL
+        terminalApplicationLabel?.stringValue = url?.deletingPathExtension().lastPathComponent ?? L("macOS 终端")
+        terminalApplicationLabel?.toolTip = url?.path
     }
 
     @objc private func chooseScreenshotDirectory() {

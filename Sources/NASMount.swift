@@ -276,7 +276,7 @@ final class NASManager {
         return std.precomposedStringWithCanonicalMapping
     }
 
-    private func isPath(_ path: String, inMounts mounts: [(source: String, point: String, fs: String)]) -> Bool {
+    private func isPath(_ path: String, inMounts mounts: [NetworkMountSnapshot]) -> Bool {
         let target = normalizedPath(path)
         return mounts.contains { normalizedPath($0.point) == target }
     }
@@ -306,8 +306,24 @@ final class NASManager {
         return false
     }
 
-    /// 直接通过 POSIX `getfsstat(..., MNT_NOWAIT)` 读取内核挂载表，耗时 < 0.05ms，不启动子进程、不触发任何网络 stat()
-    private func currentNetworkMounts() -> [(source: String, point: String, fs: String)] {
+    private struct NetworkMountSnapshot {
+        let source: String
+        let point: String
+        let fs: String
+        let capacity: VolumeCapacity?
+    }
+
+    /// 读取内核已有的网络卷容量，避免对离线卷发起同步查询。
+    func cachedNetworkCapacities() -> [String: VolumeCapacity] {
+        var capacities: [String: VolumeCapacity] = [:]
+        for mount in currentNetworkMounts() {
+            capacities[normalizedPath(mount.point)] = mount.capacity
+        }
+        return capacities
+    }
+
+    /// 直接通过 POSIX `getfsstat(..., MNT_NOWAIT)` 读取内核挂载表，不触发网络 stat()。
+    private func currentNetworkMounts() -> [NetworkMountSnapshot] {
         let count = getfsstat(nil, 0, MNT_NOWAIT)
         guard count > 0 else { return [] }
         var stats = Array<statfs>(repeating: statfs(), count: Int(count) + 8)
@@ -317,9 +333,9 @@ final class NASManager {
         }
         guard filled > 0 else { return [] }
 
-        var list: [(String, String, String)] = []
+        var list: [NetworkMountSnapshot] = []
         let networkFS: Set<String> = ["smbfs", "webdav", "afpfs", "nfs", "cifs"]
-        for i in 0..<Int(filled) {
+        for i in 0..<min(Int(filled), stats.count) {
             let st = stats[i]
             let fsName = withUnsafePointer(to: st.f_fstypename) {
                 $0.withMemoryRebound(to: CChar.self, capacity: Int(MFSTYPENAMELEN)) {
@@ -337,12 +353,21 @@ final class NASManager {
                     String(cString: $0)
                 }
             }
-            list.append((src, point, fsName))
+            let blockSize = UInt64(st.f_bsize)
+            let (total, overflow) = st.f_blocks.multipliedReportingOverflow(by: blockSize)
+            let capacity: VolumeCapacity?
+            if !overflow, let bytes = Int64(exactly: total), bytes > 0 {
+                let available = Int64(min(st.f_bavail, st.f_blocks) * blockSize)
+                capacity = VolumeCapacity(total: bytes, available: available)
+            } else {
+                capacity = nil
+            }
+            list.append(NetworkMountSnapshot(source: src, point: point, fs: fsName, capacity: capacity))
         }
         return list
     }
 
-    private func findMountedNetworkPath(mount: NASMount, inMounts mounts: [(source: String, point: String, fs: String)]? = nil) -> String? {
+    private func findMountedNetworkPath(mount: NASMount, inMounts mounts: [NetworkMountSnapshot]? = nil) -> String? {
         let hostOnly = mount.host.split(separator: ":").first.map(String.init) ?? mount.host
         let cleanShare = mount.share.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let targetShare = cleanShare.precomposedStringWithCanonicalMapping

@@ -132,9 +132,12 @@ enum IconCache {
     // 三个窗格会在后台队列并发创建 FileItem；NSCache 本身线程安全，
     // 普通 Swift Dictionary 并发写会导致 _NativeDictionary.setValue 崩溃。
     private static let extensionIcons = NSCache<NSString, NSImage>()
-    private static let appIcons = NSCache<NSString, NSImage>()
-    /// 每个 .ico 文件的内容不同，按文件路径缓存其真实图标
-    private static let fileIconCache = NSCache<NSString, NSImage>()
+    /// 按路径缓存访达原生图标，避免重复查询文件系统图标
+    private static let fileIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 2000
+        return cache
+    }()
     private static let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         // 320pt 缩略图按 2x 绘制约 1.6MB/张，限制总量避免几百张大图目录吃光内存
@@ -259,6 +262,7 @@ enum IconCache {
     static func clearExtensionIcons() {
         iconLock.lock()
         extensionIcons.removeAllObjects()
+        fileIconCache.removeAllObjects()
         iconLock.unlock()
     }
 
@@ -266,44 +270,32 @@ enum IconCache {
         iconLock.lock()
         defer { iconLock.unlock() }
         let ext = url.pathExtension.lowercased()
-        // .app 是应用程序包，即使底层是目录也要显示真实应用图标
-        if ext == "app" {
-            let key = url.path as NSString
-            if let cached = appIcons.object(forKey: key) { return cached }
-            let image = NSWorkspace.shared.icon(forFile: url.path)
-            appIcons.setObject(image, forKey: key)
+        // 仅当用户在偏好设置中显式自定义了某扩展名图标时才覆盖访达默认图标
+        if !isDirectory, !ext.isEmpty,
+           let customPath = AppSettings.fileIconOverrides[ext],
+           FileManager.default.fileExists(atPath: customPath) {
+            let key = ("custom|" + ext) as NSString
+            if let cached = extensionIcons.object(forKey: key) { return cached }
+            if let image = NSImage(contentsOfFile: customPath) {
+                extensionIcons.setObject(image, forKey: key)
+                return image
+            }
+        }
+        // 网络路径（SMB / NAS）避免对远端文件系统逐个调 icon(forFile:)，使用与访达一致的系统类型图标
+        if NASManager.shared.isNetworkPath(url.path) {
+            if isDirectory { return folderIcon }
+            if ext.isEmpty { return genericIcon }
+            let key = ("ut|" + ext) as NSString
+            if let cached = extensionIcons.object(forKey: key) { return cached }
+            let image = UTType(filenameExtension: ext).map { NSWorkspace.shared.icon(for: $0) } ?? genericIcon
+            extensionIcons.setObject(image, forKey: key)
             return image
         }
-        if isDirectory { return folderIcon }
-        if ext.isEmpty { return genericIcon }
-        // .ico 文件直接显示文件自身包含的图标（列表与图标视图均可见）
-        if ext == "ico" {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate?.timeIntervalSince1970 ?? 0
-            let fileKey = "\(url.path)|\(Int(modified))" as NSString
-            if let cached = fileIconCache.object(forKey: fileKey) { return cached }
-            if let image = NSImage(contentsOf: url) {
-                fileIconCache.setObject(image, forKey: fileKey)
-                return image
-            }
-        }
-        // Windows 光标文件显示其第一帧，而不是系统通用文件图标
-        if ext == "ani" || ext == "cur" {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate?.timeIntervalSince1970 ?? 0
-            let fileKey = "cursor|\(url.path)|\(Int(modified))" as NSString
-            if let cached = fileIconCache.object(forKey: fileKey) { return cached }
-            if let image = WindowsCursorConverter.previewImage(for: url) {
-                fileIconCache.setObject(image, forKey: fileKey)
-                return image
-            }
-        }
-        let key = ext as NSString
-        if let cached = extensionIcons.object(forKey: key) { return cached }
-        let image = FileIconResolver.image(for: ext)
-            ?? UTType(filenameExtension: ext).map { NSWorkspace.shared.icon(for: $0) }
-            ?? genericIcon
-        extensionIcons.setObject(image, forKey: key)
+        // 本地文件与文件夹统一直接读取访达原生图标（自动包含系统文件夹、应用包、替身及统一尺寸规范）
+        let fileKey = "\(url.path)|\(isDirectory ? 1 : 0)" as NSString
+        if let cached = fileIconCache.object(forKey: fileKey) { return cached }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        fileIconCache.setObject(image, forKey: fileKey)
         return image
     }
 }
