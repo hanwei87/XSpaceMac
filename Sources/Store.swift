@@ -71,7 +71,52 @@ struct QuickAccessItem: Codable, Equatable {
     var isDirectory: Bool? = nil
 
     var url: URL { URL(fileURLWithPath: path, isDirectory: isDirectory ?? true) }
-    var displayTitle: String { title.isEmpty ? (url.lastPathComponent.isEmpty ? path : url.lastPathComponent) : L(title) }
+    var displayTitle: String {
+        let last = url.lastPathComponent
+        let isDefaultName = title.isEmpty || title == last
+        if isDefaultName {
+            if let systemName = Self.localizedSystemFolderName(for: path) {
+                return systemName
+            }
+            if !NASManager.shared.isNetworkPath(path) {
+                let localized = FileManager.default.displayName(atPath: path)
+                if !localized.isEmpty { return localized }
+            }
+            return last.isEmpty ? path : last
+        }
+        return L(title)
+    }
+
+    private static let localizedSystemFolders: [String: String] = {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        func dir(_ kind: FileManager.SearchPathDirectory, _ fallback: String) -> String {
+            AppSettings.bookmarkPath(fm.urls(for: kind, in: .userDomainMask).first?.path
+                                     ?? home.appendingPathComponent(fallback).path)
+        }
+        return [
+            AppSettings.bookmarkPath("/Applications"): "应用程序",
+            AppSettings.bookmarkPath("/System/Applications"): "应用程序",
+            dir(.desktopDirectory, "Desktop"): "桌面",
+            dir(.downloadsDirectory, "Downloads"): "下载",
+            dir(.documentDirectory, "Documents"): "文稿",
+            dir(.moviesDirectory, "Movies"): "影片",
+            dir(.musicDirectory, "Music"): "音乐",
+            dir(.picturesDirectory, "Pictures"): "图片",
+            AppSettings.bookmarkPath(home.appendingPathComponent(".Trash", isDirectory: true).path): "废纸篓",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Public", isDirectory: true).path): "公共",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Library", isDirectory: true).path): "资源库",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).path): "iCloud 云盘",
+            AppSettings.bookmarkPath("/Users"): "用户",
+            AppSettings.bookmarkPath("/Library"): "资源库",
+            AppSettings.bookmarkPath("/System"): "系统"
+        ]
+    }()
+
+    private static func localizedSystemFolderName(for path: String) -> String? {
+        guard let zh = localizedSystemFolders[AppSettings.bookmarkPath(path)] else { return nil }
+        return L(zh)
+    }
 }
 
 /// 侧边栏容量条文字显示的内容：剩余可用空间或已使用空间
