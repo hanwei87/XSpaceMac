@@ -305,11 +305,64 @@ enum IconCache {
             return image
         }
         // 本地文件与文件夹统一直接读取访达原生图标（自动包含系统文件夹、应用包、替身及统一尺寸规范）
+        if isDirectory, let special = specialDirectoryIcon(for: url) {
+            return special
+        }
         let fileKey = "\(url.path)|\(isDirectory ? 1 : 0)" as NSString
         if let cached = fileIconCache.object(forKey: fileKey) { return cached }
         let image = NSWorkspace.shared.icon(forFile: url.path)
         fileIconCache.setObject(image, forKey: fileKey)
         return image
+    }
+
+    /// 渲染带固定着色的 SF Symbol 位图，确保侧边栏、标签页、路径栏与列表图标外观完全一致。
+    static func tintedSymbol(_ name: String, tint: NSColor, pointSize: CGFloat = 13.5, canvas: CGFloat = 16) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+        guard let raw = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg) else { return nil }
+        let size = NSSize(width: canvas, height: canvas)
+        let rendered = NSImage(size: size)
+        rendered.lockFocus()
+        let src = raw.size
+        let scale = min((canvas - 1) / max(1, src.width), (canvas - 1) / max(1, src.height))
+        let drawW = src.width * scale
+        let drawH = src.height * scale
+        raw.draw(in: NSRect(x: (canvas - drawW) / 2, y: (canvas - drawH) / 2, width: drawW, height: drawH))
+        rendered.unlockFocus()
+        rendered.isTemplate = false
+        return rendered
+    }
+
+    /// 废纸篓与 iCloud 云盘在侧边栏、标签页、路径栏和列表中保持统一图标。
+    static func specialDirectoryIcon(for url: URL) -> NSImage? {
+        let norm = AppSettings.bookmarkPath(url.path)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let trashNorm = AppSettings.bookmarkPath(home.appendingPathComponent(".Trash", isDirectory: true).path)
+        if norm == trashNorm {
+            return tintedSymbol("trash", tint: .secondaryLabelColor)
+        }
+        let icloudNorm = AppSettings.bookmarkPath(home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).path)
+        if norm == icloudNorm {
+            return tintedSymbol("icloud", tint: .secondaryLabelColor)
+        }
+        return nil
+    }
+
+    /// 标签页与路径栏共用的目录图标（统一处理废纸篓、iCloud、NAS 与彩色标签文件夹）。
+    static func chromeDirectoryIcon(for url: URL) -> NSImage {
+        if let special = specialDirectoryIcon(for: url) {
+            return special
+        }
+        if NASManager.shared.isNetworkPath(url.path) {
+            return tintedSymbol("externaldrive.connected.to.line.below", tint: .secondaryLabelColor)
+                ?? NSWorkspace.shared.icon(for: .folder)
+        }
+        let base = NSWorkspace.shared.icon(forFile: url.path)
+        if let primary = FinderTags.primaryColor(for: FinderTags.readTags(for: url)) {
+            return FinderTags.tintedFolderIcon(base: base, color: primary)
+        }
+        return base
     }
 }
 

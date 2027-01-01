@@ -10,6 +10,8 @@ final class PaneTab {
     var sortKey: PaneSortKey
     var sortAscending: Bool
     var searchText: String = ""
+    var virtualTitle: String?
+    var virtualIcon: NSImage?
 
     init(url: URL, viewMode: PaneViewMode, sortKey: PaneSortKey, sortAscending: Bool = true) {
         self.url = url
@@ -21,7 +23,8 @@ final class PaneTab {
     }
 
     var title: String {
-        QuickAccessItem.localizedDisplayName(for: url)
+        if let virtualTitle, !virtualTitle.isEmpty { return virtualTitle }
+        return QuickAccessItem.localizedDisplayName(for: url)
     }
 }
 
@@ -69,19 +72,7 @@ private final class PaneTabItemView: NSView {
         layer?.cornerRadius = 6
         registerForDraggedTypes([.fileURL])
 
-        let folderIcon: NSImage
-        if FileOperations.isInTrash(tab.url) {
-            folderIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kTrashIcon)))
-        } else if NASManager.shared.isNetworkPath(tab.url.path) {
-            folderIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kGenericFileServerIcon)))
-        } else {
-            let base = NSWorkspace.shared.icon(forFile: tab.url.path)
-            if let primary = FinderTags.primaryColor(for: FinderTags.readTags(for: tab.url)) {
-                folderIcon = FinderTags.tintedFolderIcon(base: base, color: primary)
-            } else {
-                folderIcon = base
-            }
-        }
+        let folderIcon: NSImage = tab.virtualIcon ?? IconCache.chromeDirectoryIcon(for: tab.url)
         folderIcon.size = NSSize(width: 14, height: 14)
         iconView.image = folderIcon
         iconView.imageScaling = .scaleProportionallyDown

@@ -2092,23 +2092,35 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     func showRecents() {
         endPathBarEditing()
         virtualMode = .recents
-        titleLabel.stringValue = L("最近使用")
+        let title = L("最近使用")
+        let icon = IconCache.tintedSymbol("clock", tint: .controlAccentColor)
+        titleLabel.stringValue = title
+        pathControl.setVirtualDisplay(title: title, icon: icon)
         searchText = ""
         searchField.stringValue = ""
+        syncCurrentTabFromPane()
+        reloadTabBar()
         generationTick()
         loadItems()
         updateNavigationButtons()
+        delegate?.paneDidChangeState(self)
     }
 
     func showTag(_ tag: FinderTagItem) {
         endPathBarEditing()
         virtualMode = .tag(tag)
-        titleLabel.stringValue = L("标签：") + tag.displayName
+        let title = tag.displayName
+        let icon = tag.color.dotImage(diameter: 12)
+        titleLabel.stringValue = L("标签：") + title
+        pathControl.setVirtualDisplay(title: title, icon: icon)
         searchText = ""
         searchField.stringValue = ""
+        syncCurrentTabFromPane()
+        reloadTabBar()
         generationTick()
         loadItems()
         updateNavigationButtons()
+        delegate?.paneDidChangeState(self)
     }
 
     func navigate(to url: URL, addToHistory: Bool = true) {
@@ -2151,6 +2163,20 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tab.sortKey = sortKey
         tab.sortAscending = sortAscending
         tab.searchText = searchText
+        switch virtualMode {
+        case .recents:
+            tab.virtualTitle = L("最近使用")
+            tab.virtualIcon = IconCache.tintedSymbol("clock", tint: .controlAccentColor)
+        case .tag(let tag):
+            tab.virtualTitle = tag.displayName
+            tab.virtualIcon = tag.color.dotImage(diameter: 12)
+        case .macSearch(let query):
+            tab.virtualTitle = L("搜索：") + query
+            tab.virtualIcon = IconCache.tintedSymbol("magnifyingglass", tint: .secondaryLabelColor)
+        case nil:
+            tab.virtualTitle = nil
+            tab.virtualIcon = nil
+        }
     }
 
     private func reloadTabBar() {
@@ -2233,8 +2259,14 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         searchText = tab.searchText
         searchField.stringValue = tab.searchText
         searchField.isHidden = tab.searchText.isEmpty
-        pathControl.setDisplayURL(tab.url)
-        titleLabel.stringValue = tab.url.path
+        if let vTitle = tab.virtualTitle {
+            pathControl.setVirtualDisplay(title: vTitle, icon: tab.virtualIcon)
+            titleLabel.stringValue = vTitle
+        } else {
+            virtualMode = nil
+            pathControl.setDisplayURL(tab.url)
+            titleLabel.stringValue = tab.url.path
+        }
         if modeChanged { applyViewMode() }
         reloadTabBar()
         generationTick()
@@ -4370,19 +4402,45 @@ final class PathBarView: NSView {
 
 /// 面包屑路径控件：点中路径元件走原来的跳转逻辑，点空白区域不拦截（交给父视图）
 final class PanePathControl: NSPathControl {
-    /// 当位于当前用户主目录（如 /Users/macbook）下的子目录时，隐藏前导的「macbook」，
-    /// 让路径栏直接从「桌面 / 下载 / 文稿 / 图片」等第一级目录开始显示。
+    /// 当位于当前用户主目录或 iCloud 云盘下时折叠冗余前缀，并统一所有元件的访达图标与中文名称。
     func setDisplayURL(_ targetURL: URL) {
         self.url = targetURL
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let homePath = home.standardizedFileURL.path
+        let icloudPath = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).standardizedFileURL.path
         let targetPath = targetURL.standardizedFileURL.path
-        guard targetPath.hasPrefix(homePath + "/") else { return }
 
         var items = self.pathItems
-        if items.count > 1, items.first?.url?.standardizedFileURL.path == homePath {
+        if targetPath == icloudPath || targetPath.hasPrefix(icloudPath + "/") {
+            if let idx = items.firstIndex(where: { $0.url?.standardizedFileURL.path == icloudPath }) {
+                items = Array(items[idx...])
+            }
+        } else if targetPath.hasPrefix(homePath + "/"),
+                  items.count > 1,
+                  items.first?.url?.standardizedFileURL.path == homePath {
             items.removeFirst()
-            self.pathItems = items
         }
+
+        for item in items {
+            guard let itemURL = item.url else { continue }
+            item.title = QuickAccessItem.localizedDisplayName(for: itemURL)
+            let icon = IconCache.chromeDirectoryIcon(for: itemURL)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+        }
+        self.pathItems = items
+    }
+
+    /// 虚拟视图（最近使用 / 颜色标签 / 全盘搜索）的路径栏展示，与左侧边栏及标签页图标保持一致。
+    func setVirtualDisplay(title: String, icon: NSImage?) {
+        let item = NSPathControlItem()
+        item.title = title
+        if let icon {
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+        }
+        self.pathItems = [item]
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

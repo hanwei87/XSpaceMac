@@ -862,6 +862,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             forEventClass: AEEventClass(kAEMiscStandards),
             andEventID: AEEventID(0x6D766973) // 'mvis' (kAEShow / reveal)
         )
+        // 注册系统官方「服务（NSServices）」，任意应用右键文件或路径文本 -> 服务 ->「在 XSpaceMac 中显示」
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+    }
+
+    @objc func revealInXSpaceService(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        var target: URL?
+        if let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = urls.first {
+            target = first
+        } else if let text = pboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty {
+            let expanded = (text as NSString).expandingTildeInPath
+            if expanded.hasPrefix("/"), FileManager.default.fileExists(atPath: expanded) {
+                target = URL(fileURLWithPath: expanded)
+            }
+        }
+        guard let url = target else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.showMainWindow()
+            self.currentController().activePane.revealFile(url)
+        }
     }
 
     @objc private func handleRevealAppleEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
