@@ -58,7 +58,7 @@ struct FileItem: Identifiable, Hashable {
     let size: Int64
     let modified: Date?
     let kind: String
-    let icon: NSImage
+    var icon: NSImage
     /// 访达原生颜色标签（与 Finder 互通）
     var tags: [FinderTagItem]
     /// 图片文件的真实缩略图（JPEG / PNG 等）；非图片文件为 nil。
@@ -121,8 +121,14 @@ struct FileItem: Identifiable, Hashable {
                 self.kind = FileKindResolver.fallbackDescription(for: url.pathExtension)
             }
         }
-        self.icon = IconCache.icon(for: url, isDirectory: self.isDirectory)
-        self.tags = NASManager.shared.isNetworkPath(url.path) ? [] : FinderTags.readTags(for: url)
+        let loadedTags = NASManager.shared.isNetworkPath(url.path) ? [] : FinderTags.readTags(for: url)
+        self.tags = loadedTags
+        let baseIcon = IconCache.icon(for: url, isDirectory: self.isDirectory)
+        if self.isDirectory, let primary = FinderTags.primaryColor(for: loadedTags) {
+            self.icon = FinderTags.tintedFolderIcon(base: baseIcon, color: primary)
+        } else {
+            self.icon = baseIcon
+        }
         // 命中缓存才给缩略图，未命中留空由界面异步补齐
         self.isImage = IconCache.isImageFile(url)
         self.thumbnail = self.isImage ? IconCache.cachedThumbnail(for: url, modified: modifiedDate) : nil

@@ -656,6 +656,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
     private var currentName: String = ""
     private var currentIconSize: CGFloat = 64
     private var currentFontSize: CGFloat = 12
+    private var currentTagColor: NSColor?
 
     override func loadView() {
         view = tileView
@@ -766,6 +767,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         nameLabel.font = font
         iconImageView.image = item.thumbnail ?? item.icon
         tagDots.tags = item.tags
+        currentTagColor = FinderTags.primaryColor(for: item.tags)?.nsColor
         nameLabel.stringValue = item.displayName
         // 行数不在这里定：格子宽度可能还会变（列数重排），统一在布局时按实际宽度重算
         currentName = item.displayName
@@ -804,7 +806,11 @@ final class IconCollectionViewItem: NSCollectionViewItem {
             nameLabel.textColor = .white
         } else {
             selectionBackgroundView.layer?.backgroundColor = NSColor.clear.cgColor
-            nameLabel.layer?.backgroundColor = NSColor.clear.cgColor
+            if let tagColor = currentTagColor {
+                nameLabel.layer?.backgroundColor = tagColor.withAlphaComponent(0.22).cgColor
+            } else {
+                nameLabel.layer?.backgroundColor = NSColor.clear.cgColor
+            }
             nameLabel.textColor = .labelColor
         }
     }
@@ -816,18 +822,27 @@ private final class FileRowView: NSTableRowView {
     var isDropTarget = false {
         didSet { if isDropTarget != oldValue { applyDropAppearance() } }
     }
+    var tagColor: NSColor? {
+        didSet { if tagColor != oldValue { needsDisplay = true } }
+    }
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
-        guard isDropTarget else { return }
-        NSColor.controlAccentColor.setFill()
-        bounds.fill()
+        if isDropTarget {
+            NSColor.controlAccentColor.setFill()
+            bounds.fill()
+        } else if !isSelected, let tagColor {
+            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5)
+            tagColor.withAlphaComponent(0.14).setFill()
+            pill.fill()
+        }
     }
 
     /// 行视图被复用时要先复原文字颜色，否则下一行的文字会一直是白的
     override func prepareForReuse() {
         super.prepareForReuse()
         isDropTarget = false
+        tagColor = nil
         applyDropAppearance()
     }
 
@@ -3610,11 +3625,21 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func reloadTagsInPlace(for urls: [URL]) {
         let updated = Set(urls.map(\.standardizedFileURL))
+        func refreshItem(_ item: inout FileItem) {
+            let newTags = FinderTags.readTags(for: item.url)
+            item.tags = newTags
+            let baseIcon = IconCache.icon(for: item.url, isDirectory: item.isDirectory)
+            if item.isDirectory, let primary = FinderTags.primaryColor(for: newTags) {
+                item.icon = FinderTags.tintedFolderIcon(base: baseIcon, color: primary)
+            } else {
+                item.icon = baseIcon
+            }
+        }
         for i in items.indices where updated.contains(items[i].url.standardizedFileURL) {
-            items[i].tags = FinderTags.readTags(for: items[i].url)
+            refreshItem(&items[i])
         }
         for i in displayedItems.indices where updated.contains(displayedItems[i].url.standardizedFileURL) {
-            displayedItems[i].tags = FinderTags.readTags(for: displayedItems[i].url)
+            refreshItem(&displayedItems[i])
         }
         if viewMode == .list {
             tableView.reloadData()
@@ -3911,9 +3936,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         return performDrop(info: info, row: row)
     }
 
-    /// 列表行用自定义行视图：拖到文件夹行上时整行按选中样式亮起来
+    /// 列表行用自定义行视图：支持拖拽高亮与访达标签淡色底条
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        FileRowView()
+        let rowView = FileRowView()
+        if displayedItems.indices.contains(row) {
+            rowView.tagColor = FinderTags.primaryColor(for: displayedItems[row].tags)?.nsColor
+        }
+        return rowView
     }
 
     /// 整个窗格级别的拖放校验（用于容器视图接收非表格区域的拖放）

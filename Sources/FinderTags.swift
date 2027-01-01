@@ -129,6 +129,117 @@ struct FinderTagItem: Codable, Equatable, Hashable {
 enum FinderTags {
     private static let xattrName = "com.apple.metadata:_kMDItemUserTags"
     private static let queryQueue = DispatchQueue(label: "xspace.finderTagQuery", qos: .userInitiated)
+    private static let tintedFolderCache = NSCache<NSNumber, NSImage>()
+    private static let tintLock = NSLock()
+
+    /// 返回访达展示的主标签颜色（取最后一个有效颜色标签，与访达行为一致）。
+    static func primaryColor(for tags: [FinderTagItem]) -> FinderTagColor? {
+        tags.last(where: { $0.color != .none })?.color
+    }
+
+    /// 参考 macOS 访达将文件夹图标按标签颜色着色的效果：保留原图标立体光影、边角高光与阴影，仅重映射色相与饱和度。
+    static func tintedFolderIcon(base: NSImage, color: FinderTagColor) -> NSImage {
+        guard color != .none else { return base }
+        let key = NSNumber(value: color.rawValue)
+        tintLock.lock()
+        if let cached = tintedFolderCache.object(forKey: key) {
+            tintLock.unlock()
+            return cached
+        }
+        tintLock.unlock()
+
+        let rendered = renderTintedFolder(base: base, color: color) ?? base
+        tintLock.lock()
+        tintedFolderCache.setObject(rendered, forKey: key)
+        tintLock.unlock()
+        return rendered
+    }
+
+    private static func renderTintedFolder(base: NSImage, color: FinderTagColor) -> NSImage? {
+        let side = 256
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: side,
+            pixelsHigh: side,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: side * 4,
+            bitsPerPixel: 32
+        ) else { return nil }
+        rep.size = NSSize(width: 128, height: 128)
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        base.draw(in: NSRect(x: 0, y: 0, width: 128, height: 128), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let data = rep.bitmapData else { return nil }
+        let (targetH, targetS, lBias): (Double, Double, Double) = {
+            switch color {
+            case .red:    return (2.0 / 360.0,   0.78, -0.04)
+            case .orange: return (28.0 / 360.0,  0.88, -0.01)
+            case .yellow: return (46.0 / 360.0,  0.90,  0.04)
+            case .green:  return (132.0 / 360.0, 0.62, -0.03)
+            case .blue:   return (211.0 / 360.0, 0.85, -0.03)
+            case .purple: return (282.0 / 360.0, 0.64, -0.02)
+            case .gray:   return (210.0 / 360.0, 0.04, -0.02)
+            case .none:   return (200.0 / 360.0, 0.70,  0.0)
+            }
+        }()
+
+        let pixelCount = side * side
+        for i in 0..<pixelCount {
+            let offset = i * 4
+            let a = Int(data[offset + 3])
+            if a == 0 { continue }
+            // NSBitmapImageRep 默认是预乘 alpha，先反预乘到 sRGB 0...1
+            let af = Double(a) / 255.0
+            let r = min(1.0, Double(data[offset]) / 255.0 / af)
+            let g = min(1.0, Double(data[offset + 1]) / 255.0 / af)
+            let b = min(1.0, Double(data[offset + 2]) / 255.0 / af)
+
+            let maxC = max(r, g, b)
+            let minC = min(r, g, b)
+            let delta = maxC - minC
+            let l = (maxC + minC) * 0.5
+            let s = delta == 0 ? 0.0 : delta / (1.0 - abs(2.0 * l - 1.0))
+
+            // 保留中性阴影/白边高光，仅对带色彩的文件夹本体着色
+            if s < 0.08 { continue }
+
+            let newS = color == .gray ? targetS : min(1.0, s * 0.35 + targetS * 0.65)
+            let newL = max(0.06, min(0.95, l + lBias))
+            let (nr, ng, nb) = hslToRGB(h: targetH, s: newS, l: newL)
+
+            data[offset]     = UInt8(max(0, min(255, Int((nr * af * 255.0).rounded()))))
+            data[offset + 1] = UInt8(max(0, min(255, Int((ng * af * 255.0).rounded()))))
+            data[offset + 2] = UInt8(max(0, min(255, Int((nb * af * 255.0).rounded()))))
+        }
+
+        let image = NSImage(size: NSSize(width: 128, height: 128))
+        image.addRepresentation(rep)
+        return image
+    }
+
+    private static func hslToRGB(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
+        if s == 0 { return (l, l, l) }
+        let q = l < 0.5 ? l * (1.0 + s) : l + s - l * s
+        let p = 2.0 * l - q
+        func hue2rgb(_ tIn: Double) -> Double {
+            var t = tIn
+            if t < 0 { t += 1 }
+            if t > 1 { t -= 1 }
+            if t < 1.0 / 6.0 { return p + (q - p) * 6.0 * t }
+            if t < 1.0 / 2.0 { return q }
+            if t < 2.0 / 3.0 { return p + (q - p) * (2.0 / 3.0 - t) * 6.0 }
+            return p
+        }
+        return (hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0))
+    }
 
     /// 读取文件/文件夹上的访达标签（包含颜色编号）。
     static func readTags(for url: URL) -> [FinderTagItem] {

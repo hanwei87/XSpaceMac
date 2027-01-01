@@ -1058,7 +1058,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
 
             if flags.contains(.command), inFileBrowser {
-                let isSidebarFocused = NSApp.keyWindow?.firstResponder is NSOutlineView
+                let responder = NSApp.keyWindow?.firstResponder
+                let isSidebarFocused = (responder is NSOutlineView)
+                    || ((responder is NSTableView) && !(responder is PaneTableView))
                 // macOS 访达经典组合键：⌘↑ 上一级 / ⌘↓ 打开选中项 / ⌘⌫ 移到废纸篓
                 if flags.intersection([.option, .shift, .control]).isEmpty {
                     if event.keyCode == 126 { // ⌘↑ 上层文件夹
@@ -1069,12 +1071,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                         controller.openSelected()
                         return nil
                     }
-                    if event.keyCode == 51, !isSidebarFocused { // ⌘⌫ 移到废纸篓
+                    if (event.keyCode == 51 || event.keyCode == 117), !isSidebarFocused { // ⌘⌫ 移到废纸篓
                         controller.trashSelected()
                         return nil
                     }
                 }
-                // ⌥⌘ 组合键：⌥⌘V 移动粘贴 / ⌥⌘C 拷贝路径 / ⌥⌘⌫ 立即删除（直接永久删除，跳过废纸篓）
+                // ⌥⌘ 组合键：⌥⌘V 移动粘贴 / ⌥⌘C 拷贝路径 / ⌥⌘⌫ 立即删除 / ⌥⌘L 前往下载 / ⌥⌘S 显示或隐藏边栏
                 if flags.contains(.option), !flags.contains(.shift), !flags.contains(.control) {
                     if (event.keyCode == 51 || event.keyCode == 117), !isSidebarFocused {
                         controller.deleteSelectedPermanently()
@@ -1083,17 +1085,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     switch event.charactersIgnoringModifiers?.lowercased() {
                     case "v": controller.pasteMoveHere(); return nil
                     case "c": controller.copyPath(); return nil
+                    case "s": controller.toggleSidebar(); return nil
+                    case "l":
+                        let downloads = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+                        controller.activePane.navigate(to: downloads)
+                        return nil
                     default: break
                     }
                 }
+                // ⌘⇧ 组合键：访达新建文件夹 / 前往目录 / 隐藏文件 / 切换标签页
                 if flags.contains(.shift), !flags.contains(.option), !flags.contains(.control) {
+                    let home = FileManager.default.homeDirectoryForCurrentUser
                     switch event.charactersIgnoringModifiers?.lowercased() {
                     case "n": controller.newFolder(); return nil
                     case "b": controller.addSelectedToStash(); return nil
-                    case "g": controller.goToPath(); return nil // macOS 访达 ⌘⇧G 前往路径
-                    case ".": controller.toggleHiddenFiles(); return nil // macOS 访达 ⌘⇧. 显示/隐藏隐藏文件
+                    case "g": controller.goToPath(); return nil // ⌘⇧G 前往文件夹
+                    case ".": controller.toggleHiddenFiles(); return nil // ⌘⇧. 显示/隐藏隐藏文件
                     case "]": controller.selectNextTab(); return nil
                     case "[": controller.selectPreviousTab(); return nil
+                    case "d": controller.activePane.navigate(to: home.appendingPathComponent("Desktop")); return nil // ⌘⇧D 桌面
+                    case "o": controller.activePane.navigate(to: home.appendingPathComponent("Documents")); return nil // ⌘⇧O 文稿
+                    case "a": controller.activePane.navigate(to: URL(fileURLWithPath: "/Applications")); return nil // ⌘⇧A 应用程序
+                    case "h": controller.activePane.navigate(to: home); return nil // ⌘⇧H 个人主目录
+                    case "f": controller.activePane.showRecents(); return nil // ⌘⇧F 最近使用
+                    case "i":
+                        let icloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs")
+                        if FileManager.default.fileExists(atPath: icloud.path) {
+                            controller.activePane.navigate(to: icloud)
+                        }
+                        return nil // ⌘⇧I iCloud 云盘
                     default: break
                     }
                 }
@@ -1106,6 +1126,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     case "]": controller.goForward(); return nil
                     case "l": controller.goToPath(); return nil
                     case "f": controller.focusSearch(); return nil
+                    case "r": controller.refresh(); return nil
+                    case "i":
+                        if !isSidebarFocused { controller.activePane.showInfo(); return nil } // ⌘I 显示简介
+                    case "o":
+                        if !isSidebarFocused { controller.openSelected(); return nil } // ⌘O 打开
+                    case "1": controller.activePane.setViewModeExternal(.icon); return nil // ⌘1 图标视图
+                    case "2": controller.activePane.setViewModeExternal(.list); return nil // ⌘2 列表视图
                     case "d":
                         if !isSidebarFocused { controller.duplicateSelected(); return nil }
                     // 文件操作快捷键集中在这里处理（已从菜单 keyEquivalent 移除）。
@@ -1211,10 +1238,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard window.contentViewController is MainViewController else { return false }
         // 正在编辑文字（含字段编辑器 NSTextView）时，焦点不属于文件列表
         if isEditingTextInput() { return false }
-        guard let responder = window.firstResponder else { return false }
-        return responder is PaneTableView || responder is IconCollectionView
-            || responder is PaneContainerView || responder is NSOutlineView
+        guard let responder = window.firstResponder else { return true }
+        if responder is NSTextView || responder is NSTextField || responder is NSSearchField {
+            return false
+        }
+        return responder === window
+            || responder is PaneTableView
+            || responder is IconCollectionView
+            || responder is PaneContainerView
+            || responder is NSOutlineView
+            || responder is NSTableView
             || responder is NSScrollView
+            || responder is NSView
     }
 
     private func registerScreenshotHotKey() {
