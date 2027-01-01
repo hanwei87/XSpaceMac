@@ -969,6 +969,26 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     func trashSelected() { activePane.trashSelected() }
     func trashSelectedWithoutConfirm() { activePane.trashSelectedItems(confirm: false) }
     func deleteSelectedPermanently() { activePane.deleteSelectedPermanently() }
+
+    func emptyTrash(confirm: Bool = true) {
+        let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash", isDirectory: true)
+        let count = (try? FileManager.default.contentsOfDirectory(at: trashURL, includingPropertiesForKeys: nil, options: []).count) ?? 0
+        guard count > 0 else {
+            activePane.showTransientStatus(L("废纸篓已经是空的"))
+            return
+        }
+        if confirm && AppSettings.warnBeforeEmptyingTrash {
+            let msg = L("确定要永久抹掉废纸篓中的 \(count) 个项目吗？此操作无法撤销。")
+            guard Dialog.confirm(title: L("清倒废纸篓"), message: msg, confirmTitle: L("清倒废纸篓"), window: view.window) else { return }
+        }
+        let result = FileOperations.emptyUserTrash()
+        panes.forEach { $0.refresh() }
+        if !result.failures.isEmpty {
+            Dialog.alert(title: L("部分项目未能删除"), message: result.failures.joined(separator: "\n"), window: view.window)
+        } else if result.removed > 0 {
+            activePane.showTransientStatus(L("已清倒废纸篓（\(result.removed) 个项目）"))
+        }
+    }
     func selectAll() { activePane.selectAllItems() }
     func invertSelection() { activePane.invertSelection() }
     func toggleViewMode() { activePane.toggleViewMode() }

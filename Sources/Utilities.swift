@@ -1684,6 +1684,34 @@ enum FileOperations {
     /// 路径所在卷是否支持「移到废纸篓」。
     /// 网络卷（SMB/NFS/AFP/WebDAV）无法建废纸篓；本地外置卷看卷根有没有 .Trashes；
     /// 启动卷用 ~/.Trash，始终支持。找不到挂载信息时保守返回 true，避免误伤。
+    static func isInTrash(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.path
+        let homeTrash = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".Trash", isDirectory: true).standardizedFileURL.path
+        if path == homeTrash || path.hasPrefix(homeTrash + "/") { return true }
+        return path.contains("/.Trashes/")
+    }
+
+    static func emptyUserTrash() -> (removed: Int, failures: [String]) {
+        let fm = FileManager.default
+        let trashURL = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash", isDirectory: true)
+        guard let contents = try? fm.contentsOfDirectory(at: trashURL, includingPropertiesForKeys: nil, options: []) else {
+            return (0, [])
+        }
+        var removed = 0
+        var failures: [String] = []
+        for item in contents {
+            do {
+                try fm.removeItem(at: item)
+                removed += 1
+            } catch {
+                failures.append("\(item.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        if removed > 0 { FileUndoStack.shared.clear() }
+        return (removed, failures)
+    }
+
     static func supportsTrash(at url: URL) -> Bool {
         guard let info = mountInfo(for: url) else { return true }
         let fs = info.fs.lowercased()

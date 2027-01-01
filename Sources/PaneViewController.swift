@@ -3266,6 +3266,11 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     func trashSelectedItems(confirm: Bool) {
         let urls = selectedURLs()
         guard !urls.isEmpty else { return }
+        // 已在废纸篓内的项目：⌘⌫ / Delete 直接永久删除（适配访达废纸篓快捷键删除）
+        if urls.allSatisfy({ FileOperations.isInTrash($0) }) {
+            deleteSelectedPermanentlyItems(confirm: confirm && (AppSettings.warnBeforeEmptyingTrash || AppSettings.confirmBeforeDelete))
+            return
+        }
         // 无废纸篓的卷（NAS / U 盘等）：所有入口（右键、Delete、工具栏）都不再尝试移到废纸篓，
         // 避免系统弹出「宗卷没有废纸篓」的错误框；用户可用「直接删除」。
         guard urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else {
@@ -3283,9 +3288,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc func deleteSelectedPermanently() {
+        deleteSelectedPermanentlyItems(confirm: AppSettings.confirmBeforeDelete)
+    }
+
+    func deleteSelectedPermanentlyItems(confirm: Bool) {
         let urls = selectedURLs()
         guard !urls.isEmpty else { return }
-        if AppSettings.confirmBeforeDelete {
+        if confirm {
             let message = urls.count == 1
                 ? L("确定要永久删除“\(urls[0].lastPathComponent)”吗？此操作不可恢复。")
                 : L("确定要永久删除选中的 \(urls.count) 个项目吗？此操作不可恢复。")
@@ -3552,8 +3561,10 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             case .paste:
                 add(L("粘贴到此处"), #selector(pasteHere), "v")
             case .trash:
-                // 无废纸篓的卷（NAS / U 盘等）不显示「移到废纸篓」，避免出现无法完成的菜单项
-                guard hasSelection, urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else { break }
+                // 无废纸篓的卷（NAS / U 盘等）或已在废纸篓内的项目不显示「移到废纸篓」
+                guard hasSelection,
+                      !urls.allSatisfy({ FileOperations.isInTrash($0) }),
+                      urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else { break }
                 add(L("移到废纸篓"), #selector(trashSelected), enabled: true)
             case .copyPath:
                 add(L("拷贝路径"), #selector(copyPath), enabled: hasSelection)

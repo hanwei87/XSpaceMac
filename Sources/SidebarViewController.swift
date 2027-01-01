@@ -982,6 +982,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if entry.isBookmark, let url = entry.url {
             add(L("移除书签"), #selector(removeBookmarkItem(_:)), object: url)
         }
+        if let url = entry.url, FileOperations.isInTrash(url) {
+            add(L("清倒废纸篓…"), #selector(emptyTrashMenuItem))
+        }
         return menu.items.isEmpty ? nil : menu
     }
 
@@ -1087,5 +1090,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         FileUndoStack.shared.record(L("移除个人收藏（\(url.lastPathComponent)）")) {
             AppSettings.quickAccessItems = previous
         }
+    }
+
+    @objc private func emptyTrashMenuItem() {
+        appDelegate.emptyTrashWithConfirm()
     }
 }

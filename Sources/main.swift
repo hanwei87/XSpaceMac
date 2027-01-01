@@ -1093,8 +1093,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                     default: break
                     }
                 }
-                // ⌘⇧ 组合键：访达新建文件夹 / 前往目录 / 隐藏文件 / 切换标签页
+                // ⌥⌘⇧⌫ 立即清倒废纸篓（不弹窗确认，与访达一致）
+                if flags.contains(.option), flags.contains(.shift), !flags.contains(.control) {
+                    if event.keyCode == 51 || event.keyCode == 117 {
+                        controller.emptyTrash(confirm: false)
+                        return nil
+                    }
+                }
+                // ⌘⇧ 组合键：访达清倒废纸篓 / 新建文件夹 / 前往目录 / 隐藏文件 / 切换标签页
                 if flags.contains(.shift), !flags.contains(.option), !flags.contains(.control) {
+                    if event.keyCode == 51 || event.keyCode == 117 {
+                        controller.emptyTrash(confirm: true) // ⌘⇧⌫ 清倒废纸篓
+                        return nil
+                    }
                     let home = FileManager.default.homeDirectoryForCurrentUser
                     switch event.charactersIgnoringModifiers?.lowercased() {
                     case "n": controller.newFolder(); return nil
@@ -1891,6 +1902,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc func bulkRename() { currentController().openBulkRename() }
     @objc func trashSelected() { currentController().trashSelected() }
     @objc func deleteSelectedPermanently() { currentController().deleteSelectedPermanently() }
+    @objc func emptyTrashWithConfirm() { currentController().emptyTrash(confirm: true) }
     @objc func openInTerminal() { currentController().activePane.openInTerminal() }
     @objc func copyPath() { currentController().activePane.copyPath() }
     @objc func showInfo() { currentController().activePane.showInfo() }
