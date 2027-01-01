@@ -85,7 +85,11 @@ struct FileItem: Identifiable, Hashable {
         // 对普通文件隐藏扩展名（文件夹和 .app 应用程序包不受影响）。
         let hidesExtension = isAppBundle
             || (!isDir.boolValue && AppSettings.hideKnownExtensions && !ext.isEmpty)
-        self.displayName = hidesExtension ? (self.name as NSString).deletingPathExtension : self.name
+        if isAppBundle || isDir.boolValue {
+            self.displayName = QuickAccessItem.localizedDisplayName(for: url)
+        } else {
+            self.displayName = hidesExtension ? (self.name as NSString).deletingPathExtension : self.name
+        }
         self.isDirectory = isDir.boolValue && !isAppBundle
 
         var sizeValue: Int64 = 0

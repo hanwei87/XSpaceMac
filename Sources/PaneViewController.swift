@@ -4100,7 +4100,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         guard dropHintURL != url else { return }
         dropHintURL = url
         if let url {
-            statusLabel.stringValue = L("松开即移入") + "「\(url.lastPathComponent)」"
+            statusLabel.stringValue = L("松开即移入") + "「\(QuickAccessItem.localizedDisplayName(for: url))」"
         } else {
             refreshStatus()
         }

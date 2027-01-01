@@ -922,7 +922,7 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     }
 
     private func windowTitle() -> String {
-        let name = activePane.currentURL.lastPathComponent
+        let name = QuickAccessItem.localizedDisplayName(for: activePane.currentURL)
         return "XSpaceMac — \(name.isEmpty ? "/" : name)"
     }
 

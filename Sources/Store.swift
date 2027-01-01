@@ -73,18 +73,28 @@ struct QuickAccessItem: Codable, Equatable {
     var url: URL { URL(fileURLWithPath: path, isDirectory: isDirectory ?? true) }
     var displayTitle: String {
         let last = url.lastPathComponent
-        let isDefaultName = title.isEmpty || title == last
-        if isDefaultName {
-            if let systemName = Self.localizedSystemFolderName(for: path) {
-                return systemName
-            }
-            if !NASManager.shared.isNetworkPath(path) {
-                let localized = FileManager.default.displayName(atPath: path)
-                if !localized.isEmpty { return localized }
-            }
-            return last.isEmpty ? path : last
+        if title.isEmpty || title == last {
+            return Self.localizedDisplayName(for: url)
         }
         return L(title)
+    }
+
+    /// 统一的本地化显示名称（与访达及路径栏保持完全一致：废纸篓、下载、桌面、应用程序、本地化 .app 等）。
+    static func localizedDisplayName(for url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        if path == "/" {
+            let rootName = FileManager.default.displayName(atPath: "/")
+            return rootName.isEmpty ? "/" : rootName
+        }
+        if let systemName = localizedSystemFolderName(for: path) {
+            return systemName
+        }
+        if !NASManager.shared.isNetworkPath(path) {
+            let localized = FileManager.default.displayName(atPath: path)
+            if !localized.isEmpty { return localized }
+        }
+        let last = url.lastPathComponent
+        return last.isEmpty ? path : last
     }
 
     private static let localizedSystemFolders: [String: String] = {
@@ -1298,7 +1308,7 @@ enum NewWindowTarget: String, CaseIterable {
         case .custom:
             let path = AppSettings.newWindowCustomPath
             if path.isEmpty { return L("其他…") }
-            return L("其他：") + URL(fileURLWithPath: path).lastPathComponent
+            return L("其他：") + QuickAccessItem.localizedDisplayName(for: URL(fileURLWithPath: path))
         }
     }
 }

@@ -294,7 +294,7 @@ private final class SidebarStashItemCell: NSTableCellView {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 14, height: 14)
         iconV.image = icon
-        nameL.stringValue = url.lastPathComponent
+        nameL.stringValue = QuickAccessItem.localizedDisplayName(for: url)
         toolTip = url.path
     }
 

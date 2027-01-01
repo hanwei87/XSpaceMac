@@ -21,11 +21,7 @@ final class PaneTab {
     }
 
     var title: String {
-        let name = url.lastPathComponent
-        if name.isEmpty || url.path == "/" {
-            return FileManager.default.displayName(atPath: "/")
-        }
-        return name
+        QuickAccessItem.localizedDisplayName(for: url)
     }
 }
 
@@ -74,10 +70,17 @@ private final class PaneTabItemView: NSView {
         registerForDraggedTypes([.fileURL])
 
         let folderIcon: NSImage
-        if NASManager.shared.isNetworkPath(tab.url.path) {
+        if FileOperations.isInTrash(tab.url) {
+            folderIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kTrashIcon)))
+        } else if NASManager.shared.isNetworkPath(tab.url.path) {
             folderIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kGenericFileServerIcon)))
         } else {
-            folderIcon = NSWorkspace.shared.icon(forFile: tab.url.path)
+            let base = NSWorkspace.shared.icon(forFile: tab.url.path)
+            if let primary = FinderTags.primaryColor(for: FinderTags.readTags(for: tab.url)) {
+                folderIcon = FinderTags.tintedFolderIcon(base: base, color: primary)
+            } else {
+                folderIcon = base
+            }
         }
         folderIcon.size = NSSize(width: 14, height: 14)
         iconView.image = folderIcon
