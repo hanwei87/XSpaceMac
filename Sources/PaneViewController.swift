@@ -420,7 +420,7 @@ private final class FileTableCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         versionBadge.diameter = 12
-        tagDots.dotDiameter = 9
+        tagDots.dotDiameter = 8
         addSubview(versionBadge)
         addSubview(tagDots)
     }
@@ -664,7 +664,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         selectionBackgroundView.layer?.cornerRadius = 6
 
         versionBadge.diameter = 14
-        tagDots.dotDiameter = 8
+        tagDots.dotDiameter = 7
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
         iconImageView.imageAlignment = .alignCenter
         nameLabel.font = NSFont.systemFont(ofSize: AppSettings.iconTextSize(for: paneIndex))
@@ -730,10 +730,12 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         let dotsSize = tagDots.dotsSize
         if dotsSize.width > 0 {
             let textW = min(labelWidth, ceil((currentName as NSString).size(withAttributes: [.font: font]).width))
-            let desiredX = labelFrame.midX + textW / 2 + 3
-            let dotsX = min(bounds.width - dotsSize.width - 1, desiredX)
-            let dotsY = labelFrame.maxY - lineHeight / 2 - dotsSize.height / 2 - 2
-            tagDots.frame = NSRect(x: max(1, dotsX), y: max(0, dotsY), width: dotsSize.width, height: dotsSize.height)
+            let desiredX = labelFrame.midX + textW / 2 + 6
+            let dotsX = min(bounds.width - dotsSize.width - 2, desiredX)
+            let dotsY = lines == 1
+                ? floor(labelFrame.midY - dotsSize.height / 2)
+                : floor(labelFrame.maxY - iconNameVerticalPadding / 2 - lineHeight / 2 - dotsSize.height / 2)
+            tagDots.frame = NSRect(x: max(2, dotsX), y: max(0, dotsY), width: dotsSize.width, height: dotsSize.height)
         } else {
             tagDots.frame = .zero
         }
@@ -1495,15 +1497,14 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                                               width: size.width, height: size.height)
             if size.width > 0 { left += size.width + 4 }
             dotsSize = cell.tagDots.dotsSize
-            if dotsSize.width > 0 { rightReserve = dotsSize.width + 12 }
+            if dotsSize.width > 0 { rightReserve = dotsSize.width + 18 }
         }
         let maxTextW = max(20, cell.bounds.width - left - rightReserve)
         cell.textField?.frame = NSRect(x: left, y: 3, width: maxTextW, height: max(18, cell.bounds.height - 6))
         if let cell = cell as? FileTableCellView {
-            if dotsSize.width > 0, let field = cell.textField {
-                let font = field.font ?? NSFont.systemFont(ofSize: 13)
-                let measured = ceil((field.stringValue as NSString).size(withAttributes: [.font: font]).width)
-                let dotsX = left + min(measured, maxTextW) + 6
+            if dotsSize.width > 0 {
+                // 参考访达列表视图：标签圆点右对齐固定在名称列右侧，与文件夹图标及名称保持清晰间距
+                let dotsX = max(left + 8, cell.bounds.width - dotsSize.width - 10)
                 cell.tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (cell.bounds.height - dotsSize.height) / 2)),
                                             width: dotsSize.width, height: dotsSize.height)
             } else {
@@ -3605,7 +3606,16 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     private func toggleFinderTag(_ tag: FinderTagItem, on urls: [URL]) {
+        let snapshots = urls.map { ($0, FinderTags.readTags(for: $0)) }
         guard FinderTags.toggleTag(tag, on: urls) else { return }
+        let label = urls.count == 1
+            ? L("更改标签（\(urls[0].lastPathComponent)）")
+            : L("更改 \(urls.count) 个项目的标签")
+        FileUndoStack.shared.record(label) {
+            for (url, previousTags) in snapshots {
+                FinderTags.writeTags(previousTags, to: url)
+            }
+        }
         reloadTagsInPlace(for: urls)
     }
 
@@ -3615,7 +3625,17 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc private func clearTagsFromSubmenu(_ sender: NSMenuItem) {
-        guard let urls = sender.representedObject as? [URL], FinderTags.clearTags(on: urls) else { return }
+        guard let urls = sender.representedObject as? [URL] else { return }
+        let snapshots = urls.map { ($0, FinderTags.readTags(for: $0)) }
+        guard FinderTags.clearTags(on: urls) else { return }
+        let label = urls.count == 1
+            ? L("清除标签（\(urls[0].lastPathComponent)）")
+            : L("清除 \(urls.count) 个项目的标签")
+        FileUndoStack.shared.record(label) {
+            for (url, previousTags) in snapshots {
+                FinderTags.writeTags(previousTags, to: url)
+            }
+        }
         reloadTagsInPlace(for: urls)
     }
 

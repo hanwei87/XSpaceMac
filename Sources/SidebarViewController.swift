@@ -1082,6 +1082,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func removeBookmarkItem(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
+        let previous = AppSettings.quickAccessItems
         AppSettings.removeQuickAccess(path: url.path)
+        FileUndoStack.shared.record(L("移除个人收藏（\(url.lastPathComponent)）")) {
+            AppSettings.quickAccessItems = previous
+        }
     }
 }
