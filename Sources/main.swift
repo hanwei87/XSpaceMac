@@ -8,7 +8,7 @@ import QuickLookUI
 
 /// 偏好设置里用于录制快捷键的控件：点击后按下组合键即可保存
 final class ShortcutRecorder: NSView {
-    enum Kind: Equatable { case screenshot, undo, selectAll, window }
+    enum Kind: Equatable { case screenshot, undo, selectAll, window, revealClipboard }
 
     private let label = NSTextField(labelWithString: "")
     private var readyToRecord = false
@@ -20,6 +20,7 @@ final class ShortcutRecorder: NSView {
         case .undo: return AppSettings.undoShortcut
         case .selectAll: return AppSettings.selectAllShortcut
         case .window: return AppSettings.windowShortcut
+        case .revealClipboard: return AppSettings.revealClipboardShortcut
         }
     }
 
@@ -29,6 +30,7 @@ final class ShortcutRecorder: NSView {
         case .undo: AppSettings.undoShortcut = shortcut
         case .selectAll: AppSettings.selectAllShortcut = shortcut
         case .window: return appDelegate.windowHotKeys.set(shortcut)
+        case .revealClipboard: return appDelegate.windowHotKeys.setRevealClipboard(shortcut)
         }
         return true
     }
@@ -87,7 +89,7 @@ final class ShortcutRecorder: NSView {
             NSSound.beep()
             return
         }
-        if case .window = kind, flags == [.shift] {
+        if (kind == .window || kind == .revealClipboard), flags == [.shift] {
             Dialog.alert(title: L("需要其他修饰键"), message: L("全局快捷键须包含 Control、Option 或 Command。"), window: window)
             return
         }
@@ -111,6 +113,9 @@ final class ShortcutRecorder: NSView {
         ]
         if let binding = AppSettings.windowShortcut {
             bindings.append((.window, L("唤出 / 隐藏"), binding))
+        }
+        if let binding = AppSettings.revealClipboardShortcut {
+            bindings.append((.revealClipboard, L("定位剪贴板路径"), binding))
         }
         if let (_, owner, _) = bindings.first(where: { $0.0 != kind && shortcut.conflicts(with: $0.2) }) {
             Dialog.alert(title: L("快捷键冲突"), message: L("该组合键已分配给「\(owner)」，请换一个。"), window: window)
@@ -759,6 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var undoRecorder: ShortcutRecorder?
     private var selectAllRecorder: ShortcutRecorder?
     private weak var windowShortcutRecorder: ShortcutRecorder?
+    private weak var revealClipboardRecorder: ShortcutRecorder?
     private var undoLimitSlider: NSSlider?
     private var undoLimitLabel: NSTextField?
     private weak var undoMenuItem: NSMenuItem?
@@ -868,23 +874,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     @objc func revealInXSpaceService(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        var target: URL?
-        if let urls = pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           let first = urls.first {
-            target = first
-        } else if let text = pboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !text.isEmpty {
-            let expanded = (text as NSString).expandingTildeInPath
-            if expanded.hasPrefix("/"), FileManager.default.fileExists(atPath: expanded) {
-                target = URL(fileURLWithPath: expanded)
-            }
-        }
-        guard let url = target else { return }
+        guard let url = extractLocalURL(from: pboard) else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.showMainWindow()
             self.currentController().activePane.revealFile(url)
         }
+    }
+
+    func revealClipboardPath() {
+        showMainWindow()
+        guard let url = extractLocalURL(from: NSPasteboard.general) else {
+            currentController().activePane.showTransientStatus(L("剪贴板中没有有效的本地文件或文件夹路径"))
+            return
+        }
+        currentController().activePane.revealFile(url)
+    }
+
+    /// 从剪贴板提取本地路径：支持文件对象、file:// 链接、Markdown 链接、引号包裹路径、~ 与转义空格。
+    private func extractLocalURL(from pasteboard: NSPasteboard) -> URL? {
+        if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = urls.first, FileManager.default.fileExists(atPath: first.path) {
+            return first
+        }
+        guard let raw = pasteboard.string(forType: .string) else { return nil }
+        let fm = FileManager.default
+        let lines = raw.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        for line in lines {
+            if let resolved = resolvePathCandidate(line, fm: fm) {
+                return resolved
+            }
+        }
+        return nil
+    }
+
+    private func resolvePathCandidate(_ raw: String, fm: FileManager) -> URL? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 支持 Markdown 链接 [label](file:///...) 或 [label](/path/to/file)
+        if let open = text.range(of: "]("), text.hasSuffix(")") {
+            text = String(text[open.upperBound..<text.index(before: text.endIndex)])
+        }
+        // 去掉首尾成对引号/尖括号/反引号
+        let wrappers: [(Character, Character)] = [("\"", "\""), ("'", "'"), ("`", "`"), ("<", ">")]
+        for (l, r) in wrappers where text.count >= 2 && text.first == l && text.last == r {
+            text = String(text.dropFirst().dropLast())
+        }
+        // file:// URL（自动解码中文百分号编码，并去掉 #L10-L20 锚点）
+        if text.lowercased().hasPrefix("file://"), let url = URL(string: text), url.isFileURL {
+            if fm.fileExists(atPath: url.path) { return url }
+        }
+        // 去掉末尾 :line 或 :line:col 或 #L...
+        if let hash = text.range(of: "#L") {
+            let candidate = String(text[..<hash.lowerBound])
+            if let found = existingURL(for: candidate, fm: fm) { return found }
+        }
+        if let found = existingURL(for: text, fm: fm) { return found }
+        // 兼容编辑器带行号的路径：/path/to/file.swift:42:10
+        var stripped = text
+        for _ in 0..<2 {
+            if let colon = stripped.lastIndex(of: ":"),
+               stripped[stripped.index(after: colon)...].allSatisfy(\.isNumber),
+               !stripped[stripped.index(after: colon)...].isEmpty {
+                stripped = String(stripped[..<colon])
+                if let found = existingURL(for: stripped, fm: fm) { return found }
+            }
+        }
+        return nil
+    }
+
+    private func existingURL(for candidate: String, fm: FileManager) -> URL? {
+        let expanded = (candidate as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/"), fm.fileExists(atPath: expanded) {
+            return URL(fileURLWithPath: expanded)
+        }
+        // 兼容终端复制的转义空格（\ ）
+        let unescaped = expanded.replacingOccurrences(of: "\\ ", with: " ")
+        if unescaped != expanded, unescaped.hasPrefix("/"), fm.fileExists(atPath: unescaped) {
+            return URL(fileURLWithPath: unescaped)
+        }
+        return nil
     }
 
     @objc private func handleRevealAppleEvent(_ event: NSAppleEventDescriptor, withReplyEvent replyEvent: NSAppleEventDescriptor) {
@@ -935,6 +1005,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             } else {
                 self.showMainWindow()
             }
+        }
+        windowHotKeys.onRevealClipboard = { [weak self] in
+            guard let self, !(NSApp.keyWindow?.firstResponder is ShortcutRecorder) else { return }
+            self.revealClipboardPath()
         }
         windowHotKeys.start()
         _ = createWindow()
@@ -2217,7 +2291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func makeShortcutsView() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 520))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 576))
         let cardX: CGFloat = 8
         let cardW: CGFloat = 528
         let labelX: CGFloat = 34
@@ -2226,63 +2300,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
         // 可录制快捷键
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 252, width: cardW, height: 232)))
-        let title = makeLabel(L("快捷键"), frame: NSRect(x: labelX, y: 458, width: labelW, height: 20), alignment: .right)
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 252, width: cardW, height: 288)))
+        let title = makeLabel(L("快捷键"), frame: NSRect(x: labelX, y: 514, width: labelW, height: 20), alignment: .right)
         title.font = titleFont
         view.addSubview(title)
-        let hint = makeLabel(L("点击方框后按下组合键即可更换；按 Esc 取消录制"), frame: NSRect(x: controlX, y: 458, width: 400, height: 20))
+        let hint = makeLabel(L("点击方框后按下组合键即可更换；按 Esc 取消录制"), frame: NSRect(x: controlX, y: 514, width: 400, height: 20))
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = .secondaryLabelColor
         view.addSubview(hint)
 
-        view.addSubview(makeLabel(L("截图"), frame: NSRect(x: labelX, y: 426, width: labelW, height: 20), alignment: .right))
-        let screenshotRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 422, width: 180, height: 26))
+        view.addSubview(makeLabel(L("截图"), frame: NSRect(x: labelX, y: 482, width: labelW, height: 20), alignment: .right))
+        let screenshotRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 478, width: 180, height: 26))
         screenshotRecorder.kind = .screenshot
         view.addSubview(screenshotRecorder)
         self.screenshotRecorder = screenshotRecorder
-        let screenshotNote = makeLabel(L("全局生效，全屏播放器内也可触发"), frame: NSRect(x: 310, y: 426, width: 220, height: 20))
+        let screenshotNote = makeLabel(L("全局生效，全屏播放器内也可触发"), frame: NSRect(x: 310, y: 482, width: 220, height: 20))
         screenshotNote.font = NSFont.systemFont(ofSize: 11)
         screenshotNote.textColor = .tertiaryLabelColor
         view.addSubview(screenshotNote)
 
-        view.addSubview(makeLabel(L("撤销"), frame: NSRect(x: labelX, y: 392, width: labelW, height: 20), alignment: .right))
-        let undoRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 388, width: 180, height: 26))
+        view.addSubview(makeLabel(L("撤销"), frame: NSRect(x: labelX, y: 448, width: labelW, height: 20), alignment: .right))
+        let undoRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 444, width: 180, height: 26))
         undoRecorder.kind = .undo
         view.addSubview(undoRecorder)
         self.undoRecorder = undoRecorder
-        let undoNote = makeLabel(L("撤销最近一次文件操作，默认 ⌘Z"), frame: NSRect(x: 310, y: 392, width: 220, height: 20))
+        let undoNote = makeLabel(L("撤销最近一次文件操作，默认 ⌘Z"), frame: NSRect(x: 310, y: 448, width: 220, height: 20))
         undoNote.font = NSFont.systemFont(ofSize: 11)
         undoNote.textColor = .tertiaryLabelColor
         view.addSubview(undoNote)
 
-        view.addSubview(makeLabel(L("当前窗口全选"), frame: NSRect(x: labelX - 8, y: 358, width: labelW + 8, height: 20), alignment: .right))
-        let selectAllRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 354, width: 180, height: 26))
+        view.addSubview(makeLabel(L("当前窗口全选"), frame: NSRect(x: labelX - 8, y: 414, width: labelW + 8, height: 20), alignment: .right))
+        let selectAllRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 410, width: 180, height: 26))
         selectAllRecorder.kind = .selectAll
         view.addSubview(selectAllRecorder)
         self.selectAllRecorder = selectAllRecorder
-        let selectAllNote = makeLabel(L("选中当前窗格全部文件，默认 ⌘A"), frame: NSRect(x: 310, y: 358, width: 220, height: 20))
+        let selectAllNote = makeLabel(L("选中当前窗格全部文件，默认 ⌘A"), frame: NSRect(x: 310, y: 414, width: 220, height: 20))
         selectAllNote.font = NSFont.systemFont(ofSize: 11)
         selectAllNote.textColor = .tertiaryLabelColor
         view.addSubview(selectAllNote)
 
-        view.addSubview(makeLabel(L("唤出 / 隐藏"), frame: NSRect(x: labelX - 8, y: 324, width: labelW + 8, height: 20),
+        view.addSubview(makeLabel(L("唤出 / 隐藏"), frame: NSRect(x: labelX - 8, y: 380, width: labelW + 8, height: 20),
                                   alignment: .right))
-        let windowRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 320, width: 180, height: 26))
+        let windowRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 376, width: 180, height: 26))
         windowRecorder.kind = .window
         view.addSubview(windowRecorder)
         windowShortcutRecorder = windowRecorder
 
         let clear = NSButton(title: L("清除"), target: self, action: #selector(clearWindowShortcut))
-        clear.frame = NSRect(x: 306, y: 320, width: 76, height: 26)
+        clear.frame = NSRect(x: 306, y: 376, width: 76, height: 26)
         clear.bezelStyle = .rounded
         clear.setAccessibilityLabel(L("清除唤出和隐藏快捷键"))
         view.addSubview(clear)
-        let windowHint = makeLabel(L("全局生效，再按一次隐藏"), frame: NSRect(x: controlX, y: 287, width: 380, height: 20))
+        let windowHint = makeLabel(L("全局生效，默认 ⌘E，再按一次隐藏"), frame: NSRect(x: controlX, y: 351, width: 380, height: 18))
         windowHint.font = NSFont.systemFont(ofSize: 11)
+        windowHint.textColor = .secondaryLabelColor
         view.addSubview(windowHint)
 
+        view.addSubview(makeLabel(L("定位剪贴板"), frame: NSRect(x: labelX - 8, y: 320, width: labelW + 8, height: 20),
+                                  alignment: .right))
+        let revealRecorder = ShortcutRecorder(frame: NSRect(x: controlX, y: 316, width: 180, height: 26))
+        revealRecorder.kind = .revealClipboard
+        view.addSubview(revealRecorder)
+        revealClipboardRecorder = revealRecorder
+
+        let clearReveal = NSButton(title: L("清除"), target: self, action: #selector(clearRevealClipboardShortcut))
+        clearReveal.frame = NSRect(x: 306, y: 316, width: 76, height: 26)
+        clearReveal.bezelStyle = .rounded
+        clearReveal.setAccessibilityLabel(L("清除定位剪贴板快捷键"))
+        view.addSubview(clearReveal)
+        let revealHint = makeLabel(L("全局生效，默认 ⌥⌘O；在 Orca 等应用复制路径后按此键直接定位"), frame: NSRect(x: controlX, y: 291, width: 400, height: 18))
+        revealHint.font = NSFont.systemFont(ofSize: 11)
+        revealHint.textColor = .secondaryLabelColor
+        view.addSubview(revealHint)
+
         let accessButton = NSButton(title: "", target: self, action: #selector(requestAccessibility))
-        accessButton.frame = NSRect(x: controlX, y: 256, width: 310, height: 24)
+        accessButton.frame = NSRect(x: controlX, y: 260, width: 310, height: 24)
         accessButton.bezelStyle = .rounded
         accessButton.font = NSFont.systemFont(ofSize: 11)
         view.addSubview(accessButton)
@@ -2363,17 +2455,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         windowShortcutRecorder?.refresh()
     }
 
+    @objc private func clearRevealClipboardShortcut() {
+        windowHotKeys.setRevealClipboard(nil)
+        revealClipboardRecorder?.refresh()
+    }
+
     @objc private func resetShortcutDefaults() {
         AppSettings.screenshotShortcut = .defaultScreenshot
         AppSettings.undoShortcut = .defaultUndo
         AppSettings.selectAllShortcut = .defaultSelectAll
         AppSettings.iconResizeModifier = .control
         AppSettings.undoLimit = 5
-        if !windowHotKeys.set(.defaultWindowToggle) {
+        if !windowHotKeys.set(.defaultWindowToggle) || !windowHotKeys.setRevealClipboard(.defaultRevealClipboard) {
             Dialog.alert(title: L("无法注册全局快捷键"), message: L("系统或其他应用可能正在使用该组合键，请换一个。"),
                          window: preferencesWindow)
         }
         windowShortcutRecorder?.refresh()
+        revealClipboardRecorder?.refresh()
         screenshotRecorder?.refresh()
         undoRecorder?.refresh()
         selectAllRecorder?.refresh()

@@ -26,6 +26,12 @@ struct KeyShortcut: Codable, Equatable {
         keyCode: UInt16(kVK_ANSI_E), modifiers: NSEvent.ModifierFlags.command.rawValue, keyTitle: "E"
     )
 
+    static let defaultRevealClipboard = KeyShortcut(
+        keyCode: UInt16(kVK_ANSI_O),
+        modifiers: NSEvent.ModifierFlags([.option, .command]).rawValue,
+        keyTitle: "O"
+    )
+
     static let defaultSelectAll = KeyShortcut(
         keyCode: 0, // 美式键盘 A
         modifiers: NSEvent.ModifierFlags.command.rawValue,
@@ -370,6 +376,7 @@ enum AppSettings {
     private static let iconResizeModifierKey = "qspacelite.iconResizeModifier"
     private static let screenshotShortcutKey = "qspacelite.screenshotShortcut"
     private static let windowShortcutKey = "xspace.windowToggleShortcut"
+    private static let revealClipboardShortcutKey = "xspace.revealClipboardShortcut"
     private static let terminalApplicationPathKey = "xspace.terminalApplicationPath"
     private static let undoShortcutKey = "qspacelite.undoShortcut"
     private static let selectAllShortcutKey = "qspacelite.selectAllShortcut"
@@ -604,6 +611,24 @@ enum AppSettings {
                 defaults.set(data, forKey: windowShortcutKey)
             } else {
                 defaults.set(false, forKey: windowShortcutKey)
+            }
+        }
+    }
+
+    static var revealClipboardShortcut: KeyShortcut? {
+        get {
+            if defaults.object(forKey: revealClipboardShortcutKey) as? Bool == false { return nil }
+            if let data = defaults.data(forKey: revealClipboardShortcutKey),
+               let shortcut = try? JSONDecoder().decode(KeyShortcut.self, from: data) {
+                return shortcut
+            }
+            return .defaultRevealClipboard
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: revealClipboardShortcutKey)
+            } else {
+                defaults.set(false, forKey: revealClipboardShortcutKey)
             }
         }
     }
