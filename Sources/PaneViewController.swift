@@ -415,11 +415,14 @@ private final class IconTileView: NSView {
 /// 列表单元格同理：点击时直接把事件交给 NSTableView 选中行。
 private final class FileTableCellView: NSTableCellView {
     let versionBadge = FileVersionBadgeView(frame: .zero)
+    let tagDots = FileTagDotsView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         versionBadge.diameter = 12
+        tagDots.dotDiameter = 9
         addSubview(versionBadge)
+        addSubview(tagDots)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -647,12 +650,12 @@ final class IconCollectionViewItem: NSCollectionViewItem {
     private let iconImageView = IconPassthroughImageView()
     private let nameLabel = IconPassthroughTextField(labelWithString: "")
     private let versionBadge = FileVersionBadgeView(frame: .zero)
+    private let tagDots = FileTagDotsView(frame: .zero)
     private var paneIndex: Int = 0
     /// 当前文件名 / 图标大小 / 字号：布局时据此重新计算行数与各子视图坐标
     private var currentName: String = ""
     private var currentIconSize: CGFloat = 64
     private var currentFontSize: CGFloat = 12
-    private var currentTagColor: NSColor?
 
     override func loadView() {
         view = tileView
@@ -661,6 +664,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         selectionBackgroundView.layer?.cornerRadius = 6
 
         versionBadge.diameter = 14
+        tagDots.dotDiameter = 8
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
         iconImageView.imageAlignment = .alignCenter
         nameLabel.font = NSFont.systemFont(ofSize: AppSettings.iconTextSize(for: paneIndex))
@@ -678,7 +682,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
 
         // 子视图一律手摆坐标：文件名标签的宽度必须和测量折行时用的宽度完全一致，
         // 交给 Auto Layout 时标签实际宽度会比约束值宽出几 pt，量出来的行数就少一行。
-        for subview in [selectionBackgroundView, iconImageView, nameLabel, versionBadge] as [NSView] {
+        for subview in [selectionBackgroundView, iconImageView, nameLabel, versionBadge, tagDots] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             tileView.addSubview(subview)
         }
@@ -723,6 +727,16 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         versionBadge.frame = NSRect(x: max(0, badgeX), y: max(0, iconFrame.minY + 1),
                                     width: badgeWidth, height: badgeSize.height)
         if nameLabel.frame != labelFrame { nameLabel.frame = labelFrame }
+        let dotsSize = tagDots.dotsSize
+        if dotsSize.width > 0 {
+            let textW = min(labelWidth, ceil((currentName as NSString).size(withAttributes: [.font: font]).width))
+            let desiredX = labelFrame.midX + textW / 2 + 3
+            let dotsX = min(bounds.width - dotsSize.width - 1, desiredX)
+            let dotsY = labelFrame.maxY - lineHeight / 2 - dotsSize.height / 2 - 2
+            tagDots.frame = NSRect(x: max(1, dotsX), y: max(0, dotsY), width: dotsSize.width, height: dotsSize.height)
+        } else {
+            tagDots.frame = .zero
+        }
         // 灰底只包住图标与文件名，左右各留 1pt：相邻格子的间距 + 2pt 就是两个灰底之间的距离
         let backgroundFrame = NSRect(x: 1, y: labelFrame.minY - 2,
                                      width: max(0, bounds.width - 2),
@@ -757,7 +771,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         let font = NSFont.systemFont(ofSize: textSize)
         nameLabel.font = font
         iconImageView.image = item.thumbnail ?? item.icon
-        currentTagColor = FinderTags.primaryColor(for: item.tags)?.nsColor
+        tagDots.tags = item.tags
         nameLabel.stringValue = item.displayName
         // 行数不在这里定：格子宽度可能还会变（列数重排），统一在布局时按实际宽度重算
         currentName = item.displayName
@@ -796,11 +810,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
             nameLabel.textColor = .white
         } else {
             selectionBackgroundView.layer?.backgroundColor = NSColor.clear.cgColor
-            if let tagColor = currentTagColor {
-                nameLabel.layer?.backgroundColor = tagColor.withAlphaComponent(0.22).cgColor
-            } else {
-                nameLabel.layer?.backgroundColor = NSColor.clear.cgColor
-            }
+            nameLabel.layer?.backgroundColor = NSColor.clear.cgColor
             nameLabel.textColor = .labelColor
         }
     }
@@ -812,27 +822,18 @@ private final class FileRowView: NSTableRowView {
     var isDropTarget = false {
         didSet { if isDropTarget != oldValue { applyDropAppearance() } }
     }
-    var tagColor: NSColor? {
-        didSet { if tagColor != oldValue { needsDisplay = true } }
-    }
 
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
-        if isDropTarget {
-            NSColor.controlAccentColor.setFill()
-            bounds.fill()
-        } else if !isSelected, let tagColor {
-            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 5, yRadius: 5)
-            tagColor.withAlphaComponent(0.14).setFill()
-            pill.fill()
-        }
+        guard isDropTarget else { return }
+        NSColor.controlAccentColor.setFill()
+        bounds.fill()
     }
 
     /// 行视图被复用时要先复原文字颜色，否则下一行的文字会一直是白的
     override func prepareForReuse() {
         super.prepareForReuse()
         isDropTarget = false
-        tagColor = nil
         applyDropAppearance()
     }
 
@@ -1486,14 +1487,29 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         let iconInset: CGFloat = cell.imageView?.image == nil ? 6 : 26
         var left = iconInset
+        var rightReserve: CGFloat = 4
+        var dotsSize: NSSize = .zero
         if let cell = cell as? FileTableCellView {
             let size = cell.versionBadge.badgeSize
             cell.versionBadge.frame = NSRect(x: iconInset, y: floor(max(0, (cell.bounds.height - size.height) / 2)),
                                               width: size.width, height: size.height)
             if size.width > 0 { left += size.width + 4 }
+            dotsSize = cell.tagDots.dotsSize
+            if dotsSize.width > 0 { rightReserve = dotsSize.width + 12 }
         }
-        let width = max(20, cell.bounds.width - left - 4)
-        cell.textField?.frame = NSRect(x: left, y: 3, width: width, height: max(18, cell.bounds.height - 6))
+        let maxTextW = max(20, cell.bounds.width - left - rightReserve)
+        cell.textField?.frame = NSRect(x: left, y: 3, width: maxTextW, height: max(18, cell.bounds.height - 6))
+        if let cell = cell as? FileTableCellView {
+            if dotsSize.width > 0, let field = cell.textField {
+                let font = field.font ?? NSFont.systemFont(ofSize: 13)
+                let measured = ceil((field.stringValue as NSString).size(withAttributes: [.font: font]).width)
+                let dotsX = left + min(measured, maxTextW) + 6
+                cell.tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (cell.bounds.height - dotsSize.height) / 2)),
+                                            width: dotsSize.width, height: dotsSize.height)
+            } else {
+                cell.tagDots.frame = .zero
+            }
+        }
     }
 
     /// 当前窗格实际使用的图标大小（取设置里的值）
@@ -3831,6 +3847,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }()
         if let versionCell = cell as? FileTableCellView {
             versionCell.versionBadge.badges = column.identifier.rawValue == "name" ? badges(for: item) : []
+            versionCell.tagDots.tags = column.identifier.rawValue == "name" ? item.tags : []
             versionCell.toolTip = versionCell.versionBadge.toolTip
         }
         switch column.identifier.rawValue {
@@ -3915,13 +3932,9 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         return performDrop(info: info, row: row)
     }
 
-    /// 列表行用自定义行视图：支持拖拽高亮与访达标签淡色底条
+    /// 列表行用自定义行视图：拖到文件夹行上时整行按选中样式亮起来
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        let rowView = FileRowView()
-        if displayedItems.indices.contains(row) {
-            rowView.tagColor = FinderTags.primaryColor(for: displayedItems[row].tags)?.nsColor
-        }
-        return rowView
+        FileRowView()
     }
 
     /// 整个窗格级别的拖放校验（用于容器视图接收非表格区域的拖放）
