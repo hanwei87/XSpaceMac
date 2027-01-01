@@ -305,6 +305,7 @@ enum FinderTags {
             _ = url.path.withCString { cPath in
                 removexattr(cPath, xattrName, 0)
             }
+            try? (url as NSURL).setResourceValue(0, forKey: .labelNumberKey)
             return true
         }
         let rawStrings = unique.map { tag -> String in
@@ -319,6 +320,9 @@ enum FinderTags {
                 guard let base = buf.baseAddress else { return -1 }
                 return setxattr(cPath, xattrName, base, plistData.count, 0, 0)
             }
+        }
+        if let primary = primaryColor(for: unique) {
+            try? (url as NSURL).setResourceValue(primary.rawValue, forKey: .labelNumberKey)
         }
         return result == 0
     }
@@ -418,10 +422,19 @@ enum FinderTags {
             guard let first = parts.first else { continue }
             let name = String(first)
             guard !name.isEmpty else { continue }
-            let explicitColor = parts.count > 1 ? Int(parts[1]) : nil
-            let color = (explicitColor.flatMap(FinderTagColor.init(rawValue:))) ?? inferredColor(for: name)
+            let standardColor = FinderTagColor.infer(from: name)
+            let explicitColor = parts.count > 1 ? Int(parts[1]).flatMap(FinderTagColor.init(rawValue:)) : nil
+            let color: FinderTagColor
+            if standardColor != .none {
+                // 访达中“红色”等标准色标签名可能携带旧的编号（如 1），以标准标签名对应颜色为准
+                color = standardColor
+            } else if let explicitColor, explicitColor != .none {
+                color = explicitColor
+            } else {
+                color = inferredColor(for: name)
+            }
             result.append(FinderTagItem(name: name, colorIndex: color.rawValue, showInSidebar: true,
-                                        isStandard: FinderTagColor.infer(from: name) != .none))
+                                        isStandard: standardColor != .none))
         }
         return result
     }

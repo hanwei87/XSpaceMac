@@ -80,7 +80,7 @@ ARCH=arm64 MACOSX_DEPLOYMENT_TARGET=15.0 ./build.sh
 
 ```text
 XSpaceMac/
-├── Info.plist                  # 应用配置（当前版本 1.5.17）
+├── Info.plist                  # 应用配置（当前版本 1.5.18）
 ├── build.sh                    # 主 App 与两个 Helper 的编译/签名脚本
 ├── release-dmg.sh              # DMG 打包与 Release 上传脚本
 ├── PRD.md                      # 面向开发者的产品需求与架构交接文档

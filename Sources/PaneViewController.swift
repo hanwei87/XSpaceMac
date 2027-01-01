@@ -415,14 +415,11 @@ private final class IconTileView: NSView {
 /// 列表单元格同理：点击时直接把事件交给 NSTableView 选中行。
 private final class FileTableCellView: NSTableCellView {
     let versionBadge = FileVersionBadgeView(frame: .zero)
-    let tagDots = FileTagDotsView(frame: .zero)
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         versionBadge.diameter = 12
-        tagDots.dotDiameter = 8
         addSubview(versionBadge)
-        addSubview(tagDots)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -650,7 +647,6 @@ final class IconCollectionViewItem: NSCollectionViewItem {
     private let iconImageView = IconPassthroughImageView()
     private let nameLabel = IconPassthroughTextField(labelWithString: "")
     private let versionBadge = FileVersionBadgeView(frame: .zero)
-    private let tagDots = FileTagDotsView(frame: .zero)
     private var paneIndex: Int = 0
     /// 当前文件名 / 图标大小 / 字号：布局时据此重新计算行数与各子视图坐标
     private var currentName: String = ""
@@ -665,7 +661,6 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         selectionBackgroundView.layer?.cornerRadius = 6
 
         versionBadge.diameter = 14
-        tagDots.dotDiameter = 8
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
         iconImageView.imageAlignment = .alignCenter
         nameLabel.font = NSFont.systemFont(ofSize: AppSettings.iconTextSize(for: paneIndex))
@@ -683,7 +678,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
 
         // 子视图一律手摆坐标：文件名标签的宽度必须和测量折行时用的宽度完全一致，
         // 交给 Auto Layout 时标签实际宽度会比约束值宽出几 pt，量出来的行数就少一行。
-        for subview in [selectionBackgroundView, iconImageView, nameLabel, versionBadge, tagDots] as [NSView] {
+        for subview in [selectionBackgroundView, iconImageView, nameLabel, versionBadge] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             tileView.addSubview(subview)
         }
@@ -727,10 +722,6 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         let badgeX = min(bounds.width - badgeWidth, iconFrame.minX + 1)
         versionBadge.frame = NSRect(x: max(0, badgeX), y: max(0, iconFrame.minY + 1),
                                     width: badgeWidth, height: badgeSize.height)
-        let dotsSize = tagDots.dotsSize
-        let dotsX = max(0, iconFrame.maxX - dotsSize.width - 1)
-        tagDots.frame = NSRect(x: dotsX, y: max(0, iconFrame.minY + 2),
-                               width: dotsSize.width, height: dotsSize.height)
         if nameLabel.frame != labelFrame { nameLabel.frame = labelFrame }
         // 灰底只包住图标与文件名，左右各留 1pt：相邻格子的间距 + 2pt 就是两个灰底之间的距离
         let backgroundFrame = NSRect(x: 1, y: labelFrame.minY - 2,
@@ -766,7 +757,6 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         let font = NSFont.systemFont(ofSize: textSize)
         nameLabel.font = font
         iconImageView.image = item.thumbnail ?? item.icon
-        tagDots.tags = item.tags
         currentTagColor = FinderTags.primaryColor(for: item.tags)?.nsColor
         nameLabel.stringValue = item.displayName
         // 行数不在这里定：格子宽度可能还会变（列数重排），统一在布局时按实际宽度重算
@@ -1496,23 +1486,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
         let iconInset: CGFloat = cell.imageView?.image == nil ? 6 : 26
         var left = iconInset
-        var rightReserve: CGFloat = 4
         if let cell = cell as? FileTableCellView {
             let size = cell.versionBadge.badgeSize
             cell.versionBadge.frame = NSRect(x: iconInset, y: floor(max(0, (cell.bounds.height - size.height) / 2)),
                                               width: size.width, height: size.height)
             if size.width > 0 { left += size.width + 4 }
-            let dots = cell.tagDots.dotsSize
-            if dots.width > 0 {
-                let dotsX = max(left + 4, cell.bounds.width - dots.width - 6)
-                cell.tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (cell.bounds.height - dots.height) / 2)),
-                                            width: dots.width, height: dots.height)
-                rightReserve = dots.width + 10
-            } else {
-                cell.tagDots.frame = .zero
-            }
         }
-        let width = max(20, cell.bounds.width - left - rightReserve)
+        let width = max(20, cell.bounds.width - left - 4)
         cell.textField?.frame = NSRect(x: left, y: 3, width: width, height: max(18, cell.bounds.height - 6))
     }
 
@@ -3851,7 +3831,6 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }()
         if let versionCell = cell as? FileTableCellView {
             versionCell.versionBadge.badges = column.identifier.rawValue == "name" ? badges(for: item) : []
-            versionCell.tagDots.tags = column.identifier.rawValue == "name" ? item.tags : []
             versionCell.toolTip = versionCell.versionBadge.toolTip
         }
         switch column.identifier.rawValue {
