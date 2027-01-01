@@ -420,12 +420,46 @@ private final class FileTableCellView: NSTableCellView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         versionBadge.diameter = 12
-        tagDots.dotDiameter = 8
+        tagDots.dotDiameter = 11
         addSubview(versionBadge)
         addSubview(tagDots)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        layoutContent()
+    }
+
+    func layoutContent() {
+        let iconSide: CGFloat = 18
+        if let imageView {
+            imageView.frame = NSRect(x: 4, y: floor((bounds.height - iconSide) / 2),
+                                     width: iconSide, height: iconSide)
+        }
+        let iconInset: CGFloat = imageView?.image == nil ? 6 : 26
+        var left = iconInset
+        let badgeSize = versionBadge.badgeSize
+        versionBadge.frame = NSRect(x: iconInset, y: floor(max(0, (bounds.height - badgeSize.height) / 2)),
+                                    width: badgeSize.width, height: badgeSize.height)
+        if badgeSize.width > 0 { left += badgeSize.width + 4 }
+
+        let dotsSize = tagDots.dotsSize
+        let rightPad: CGFloat = 8
+        let rightReserve: CGFloat = dotsSize.width > 0 ? dotsSize.width + rightPad + 8 : 4
+        let maxTextW = max(20, bounds.width - left - rightReserve)
+        textField?.frame = NSRect(x: left, y: 3, width: maxTextW, height: max(18, bounds.height - 6))
+
+        if dotsSize.width > 0 {
+            // 参考访达列表视图：标签圆点始终贴齐名称列最右端，随列宽拖拽实时跟随
+            let dotsX = max(left + 4, bounds.width - dotsSize.width - rightPad)
+            tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (bounds.height - dotsSize.height) / 2)),
+                                   width: dotsSize.width, height: dotsSize.height)
+        } else {
+            tagDots.frame = .zero
+        }
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -664,7 +698,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         selectionBackgroundView.layer?.cornerRadius = 6
 
         versionBadge.diameter = 14
-        tagDots.dotDiameter = 7
+        tagDots.dotDiameter = 10
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
         iconImageView.imageAlignment = .alignCenter
         nameLabel.font = NSFont.systemFont(ofSize: AppSettings.iconTextSize(for: paneIndex))
@@ -1480,37 +1514,16 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tableView.needsDisplay = true
     }
 
-    /// 文本域随单元格一起伸缩；左边距由是否显示图标决定，宽度按当前单元格实际宽度计算。
+    /// 文本域与标签圆点随单元格实际列宽自适应，拖拽列宽时由 FileTableCellView.layout() 实时更新。
     private func layoutFileCellText(_ cell: NSTableCellView) {
-        let iconSide: CGFloat = 18
-        if let imageView = cell.imageView {
-            imageView.frame = NSRect(x: 4, y: floor((cell.bounds.height - iconSide) / 2),
-                                     width: iconSide, height: iconSide)
+        if let fileCell = cell as? FileTableCellView {
+            fileCell.layoutContent()
+            fileCell.needsLayout = true
+            return
         }
         let iconInset: CGFloat = cell.imageView?.image == nil ? 6 : 26
-        var left = iconInset
-        var rightReserve: CGFloat = 4
-        var dotsSize: NSSize = .zero
-        if let cell = cell as? FileTableCellView {
-            let size = cell.versionBadge.badgeSize
-            cell.versionBadge.frame = NSRect(x: iconInset, y: floor(max(0, (cell.bounds.height - size.height) / 2)),
-                                              width: size.width, height: size.height)
-            if size.width > 0 { left += size.width + 4 }
-            dotsSize = cell.tagDots.dotsSize
-            if dotsSize.width > 0 { rightReserve = dotsSize.width + 18 }
-        }
-        let maxTextW = max(20, cell.bounds.width - left - rightReserve)
-        cell.textField?.frame = NSRect(x: left, y: 3, width: maxTextW, height: max(18, cell.bounds.height - 6))
-        if let cell = cell as? FileTableCellView {
-            if dotsSize.width > 0 {
-                // 参考访达列表视图：标签圆点右对齐固定在名称列右侧，与文件夹图标及名称保持清晰间距
-                let dotsX = max(left + 8, cell.bounds.width - dotsSize.width - 10)
-                cell.tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (cell.bounds.height - dotsSize.height) / 2)),
-                                            width: dotsSize.width, height: dotsSize.height)
-            } else {
-                cell.tagDots.frame = .zero
-            }
-        }
+        let width = max(20, cell.bounds.width - iconInset - 4)
+        cell.textField?.frame = NSRect(x: iconInset, y: 3, width: width, height: max(18, cell.bounds.height - 6))
     }
 
     /// 当前窗格实际使用的图标大小（取设置里的值）
@@ -3860,7 +3873,6 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             let text = IconPassthroughTextField(labelWithString: "")
             text.frame = NSRect(x: 26, y: 3, width: 170, height: 18)
             text.lineBreakMode = .byTruncatingMiddle
-            text.autoresizingMask = [.width]   // 列宽变化时文字域跟着单元格伸缩
             newCell.addSubview(text)
             newCell.textField = text
             return newCell

@@ -449,9 +449,9 @@ enum FinderTags {
     }
 }
 
-/// 访达风格的彩色标签圆点组（最多显示 3 个重叠小圆点，与访达列表/图标视图一致）。
+/// 访达风格的彩色标签圆点组（最多显示 3 个重叠圆点，尺寸与访达一致）。
 final class FileTagDotsView: NSView {
-    var dotDiameter: CGFloat = 8 {
+    var dotDiameter: CGFloat = 11 {
         didSet { if dotDiameter != oldValue { needsDisplay = true } }
     }
 
@@ -472,7 +472,7 @@ final class FileTagDotsView: NSView {
     var dotsSize: NSSize {
         let count = coloredTags.count
         guard count > 0 else { return .zero }
-        let step = max(4, dotDiameter * 0.62)
+        let step = max(5, dotDiameter * 0.58)
         let width = dotDiameter + CGFloat(count - 1) * step
         return NSSize(width: ceil(width), height: ceil(dotDiameter))
     }
@@ -491,16 +491,24 @@ final class FileTagDotsView: NSView {
         let items = coloredTags
         guard !items.isEmpty else { return }
         let d = min(dotDiameter, bounds.height)
-        let step = max(4, d * 0.62)
-        let y = floor((bounds.height - d) / 2)
+        let step = max(5, d * 0.58)
+        let y = (bounds.height - d) / 2
+        let multi = items.count > 1
         for (index, tag) in items.enumerated() {
-            let rect = NSRect(x: CGFloat(index) * step, y: y, width: d, height: d).insetBy(dx: 0.4, dy: 0.4)
+            let inset: CGFloat = multi ? 0.5 : 0.25
+            let rect = NSRect(x: CGFloat(index) * step, y: y, width: d, height: d).insetBy(dx: inset, dy: inset)
             let oval = NSBezierPath(ovalIn: rect)
             tag.color.nsColor.setFill()
             oval.fill()
-            NSColor.controlBackgroundColor.setStroke()
-            oval.lineWidth = 0.9
-            oval.stroke()
+            if multi {
+                NSColor.controlBackgroundColor.setStroke()
+                oval.lineWidth = 1.0
+                oval.stroke()
+            } else {
+                NSColor.black.withAlphaComponent(0.12).setStroke()
+                oval.lineWidth = 0.5
+                oval.stroke()
+            }
         }
     }
 }
