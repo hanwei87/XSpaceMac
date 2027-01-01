@@ -1164,6 +1164,160 @@ enum AppSettings {
             }
         }
     }
+
+    // MARK: - 访达风格设置（开启新窗口目录 / 颜色标签 / 边栏显示 / 高级）
+
+    private static let newWindowTargetKey = "xspace.newWindowTarget"
+    private static let newWindowCustomPathKey = "xspace.newWindowCustomPath"
+    private static let finderTagsKey = "xspace.finderTags"
+    private static let sidebarVisibilityKey = "xspace.sidebarVisibility"
+    private static let collapsedSidebarSectionsKey = "xspace.collapsedSidebarSections"
+    private static let warnExtensionKey = "xspace.warnBeforeChangingExtension"
+    private static let warnTrashKey = "xspace.warnBeforeEmptyingTrash"
+    private static let keepFoldersOnTopKey = "xspace.keepFoldersOnTop"
+    private static let defaultSearchScopeKey = "xspace.defaultSearchScope"
+
+    static var newWindowTarget: NewWindowTarget {
+        get { NewWindowTarget(rawValue: defaults.string(forKey: newWindowTargetKey) ?? "") ?? .lastSession }
+        set { defaults.set(newValue.rawValue, forKey: newWindowTargetKey) }
+    }
+
+    static var newWindowCustomPath: String {
+        get { defaults.string(forKey: newWindowCustomPathKey) ?? "" }
+        set { defaults.set(newValue, forKey: newWindowCustomPathKey) }
+    }
+
+    /// 返回新窗口默认打开的文件夹；为 `.lastSession` 时返回 nil（沿用上次会话）。
+    static func resolvedNewWindowURL() -> URL? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        func existingDir(_ path: String) -> URL {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return home
+        }
+        switch newWindowTarget {
+        case .lastSession: return nil
+        case .desktop: return existingDir(home.appendingPathComponent("Desktop").path)
+        case .downloads: return existingDir(home.appendingPathComponent("Downloads").path)
+        case .documents: return existingDir(home.appendingPathComponent("Documents").path)
+        case .home: return home
+        case .applications: return existingDir("/Applications")
+        case .iCloud:
+            let icloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").path
+            return existingDir(icloud)
+        case .custom:
+            let path = newWindowCustomPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? home : existingDir(path)
+        }
+    }
+
+    static var finderTags: [FinderTagItem] {
+        get {
+            guard let data = defaults.data(forKey: finderTagsKey),
+                  let items = try? JSONDecoder().decode([FinderTagItem].self, from: data),
+                  !items.isEmpty else {
+                return FinderTagItem.defaultTags
+            }
+            return items
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: finderTagsKey)
+            }
+            NotificationCenter.default.post(name: .xspaceFinderTagsChanged, object: nil)
+        }
+    }
+
+    static var sidebarVisibility: SidebarVisibility {
+        get {
+            guard let data = defaults.data(forKey: sidebarVisibilityKey),
+                  let value = try? JSONDecoder().decode(SidebarVisibility.self, from: data) else {
+                return SidebarVisibility()
+            }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: sidebarVisibilityKey)
+            }
+            NotificationCenter.default.post(name: .xspaceSidebarConfigChanged, object: nil)
+        }
+    }
+
+    static var collapsedSidebarSections: Set<String> {
+        get { Set(defaults.stringArray(forKey: collapsedSidebarSectionsKey) ?? []) }
+        set { defaults.set(Array(newValue), forKey: collapsedSidebarSectionsKey) }
+    }
+
+    static var warnBeforeChangingExtension: Bool {
+        get { defaults.object(forKey: warnExtensionKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: warnExtensionKey) }
+    }
+
+    static var warnBeforeEmptyingTrash: Bool {
+        get { defaults.object(forKey: warnTrashKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: warnTrashKey) }
+    }
+
+    static var keepFoldersOnTop: Bool {
+        get { defaults.object(forKey: keepFoldersOnTopKey) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: keepFoldersOnTopKey)
+            NotificationCenter.default.post(name: .xspaceAdvancedSettingsChanged, object: nil)
+        }
+    }
+
+    static var defaultSearchScope: SearchScope {
+        get { SearchScope(rawValue: defaults.string(forKey: defaultSearchScopeKey) ?? "") ?? .currentFolder }
+        set { defaults.set(newValue.rawValue, forKey: defaultSearchScopeKey) }
+    }
+}
+
+enum NewWindowTarget: String, CaseIterable {
+    case lastSession
+    case desktop
+    case downloads
+    case documents
+    case home
+    case applications
+    case iCloud
+    case custom
+
+    var title: String {
+        switch self {
+        case .lastSession: return L("恢复上次会话")
+        case .desktop: return L("桌面")
+        case .downloads: return L("下载")
+        case .documents: return L("文稿")
+        case .home: return FileManager.default.homeDirectoryForCurrentUser.lastPathComponent
+        case .applications: return L("应用程序")
+        case .iCloud: return L("iCloud 云盘")
+        case .custom:
+            let path = AppSettings.newWindowCustomPath
+            if path.isEmpty { return L("其他…") }
+            return L("其他：") + URL(fileURLWithPath: path).lastPathComponent
+        }
+    }
+}
+
+struct SidebarVisibility: Codable, Equatable {
+    var showRecents: Bool = true
+    var showFavorites: Bool = true
+    var showICloud: Bool = true
+    var showHome: Bool = true
+    var showLocalDisks: Bool = true
+    var showExternalDisks: Bool = true
+    var showServers: Bool = true
+    var showTrash: Bool = true
+    var showTags: Bool = true
+}
+
+enum SearchScope: String {
+    case currentFolder
+    case thisMac
 }
 
 private extension Array {
@@ -1189,4 +1343,7 @@ extension Notification.Name {
     static let xspaceWorkspacesChanged = Notification.Name("xspace.workspacesChanged")
     static let xspaceAppearanceModeChanged = Notification.Name("xspace.appearanceModeChanged")
     static let xspaceOpenNASRequested = Notification.Name("xspace.openNASRequested")
+    static let xspaceFinderTagsChanged = Notification.Name("xspace.finderTagsChanged")
+    static let xspaceSidebarConfigChanged = Notification.Name("xspace.sidebarConfigChanged")
+    static let xspaceAdvancedSettingsChanged = Notification.Name("xspace.advancedSettingsChanged")
 }

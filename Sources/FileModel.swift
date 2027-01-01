@@ -59,6 +59,8 @@ struct FileItem: Identifiable, Hashable {
     let modified: Date?
     let kind: String
     let icon: NSImage
+    /// 访达原生颜色标签（与 Finder 互通）
+    var tags: [FinderTagItem]
     /// 图片文件的真实缩略图（JPEG / PNG 等）；非图片文件为 nil。
     /// 只在命中缓存时给出，未命中的由界面按可见范围异步生成后回填，
     /// 避免进入大图目录时同步解码几百张图把整个列表卡住。
@@ -120,6 +122,7 @@ struct FileItem: Identifiable, Hashable {
             }
         }
         self.icon = IconCache.icon(for: url, isDirectory: self.isDirectory)
+        self.tags = NASManager.shared.isNetworkPath(url.path) ? [] : FinderTags.readTags(for: url)
         // 命中缓存才给缩略图，未命中留空由界面异步补齐
         self.isImage = IconCache.isImageFile(url)
         self.thumbnail = self.isImage ? IconCache.cachedThumbnail(for: url, modified: modifiedDate) : nil

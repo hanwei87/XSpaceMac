@@ -117,7 +117,10 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
         }
         view.addSubview(stashBarView)
 
-        let restoredSession: LastSessionState? = (!isStandalone && forcedLayout == nil && initialURL == nil)
+        let configuredStartupURL = (!isStandalone && forcedLayout == nil && initialURL == nil)
+            ? AppSettings.resolvedNewWindowURL()
+            : nil
+        let restoredSession: LastSessionState? = (!isStandalone && forcedLayout == nil && initialURL == nil && configuredStartupURL == nil)
             ? AppSettings.lastSession
             : nil
 
@@ -236,6 +239,8 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
                 }
             } else if index == 0, let initialURL, previousSnapshots.isEmpty {
                 initialDir = initialURL
+            } else if index == 0, let configured = AppSettings.resolvedNewWindowURL(), previousSnapshots.isEmpty {
+                initialDir = configured
             } else if let prev,
                       let first = (prev.tabPaths.indices.contains(prev.activeTabIndex) ? prev.tabPaths[prev.activeTabIndex] : prev.tabPaths.first) {
                 initialDir = URL(fileURLWithPath: first)
@@ -829,6 +834,16 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
 
     func sidebar(_ sidebar: SidebarViewController, didSelect url: URL) {
         activePane.navigate(to: url)
+        activePane.activate()
+    }
+
+    func sidebarDidSelectRecents(_ sidebar: SidebarViewController) {
+        activePane.showRecents()
+        activePane.activate()
+    }
+
+    func sidebar(_ sidebar: SidebarViewController, didSelectTag tag: FinderTagItem) {
+        activePane.showTag(tag)
         activePane.activate()
     }
 

@@ -1839,7 +1839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - 菜单动作
 
-    @objc func newWindow() { createWindow() }
+    @objc func newWindow() { createWindow(at: AppSettings.resolvedNewWindowURL()) }
     @objc func undo() { currentController().undo() }
     @objc func newFolder() { currentController().newFolder() }
     @objc func openSelected() { currentController().openSelected() }
@@ -1949,7 +1949,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         window.title = L("偏好设置")
 
         let pages = [
-            generalTabItem(), shortcutsTabItem(), layoutTabItem(), appearanceTabItem(),
+            generalTabItem(), tagsTabItem(), sidebarTabItem(), advancedTabItem(),
+            shortcutsTabItem(), layoutTabItem(), appearanceTabItem(),
             contextMenuTabItem(), sevenZipTabItem(), iconsTabItem(), mousecapeTabItem()
         ]
         let preferences = PreferencesView(frame: window.contentView?.bounds ?? .zero, pages: pages)
@@ -1974,6 +1975,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         refreshDefaultFileManagerLabel()
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func tagsTabItem() -> NSTabViewItem {
+        let view = TagsSettingsView(frame: NSRect(x: 0, y: 0, width: 560, height: 520))
+        let item = NSTabViewItem(identifier: "tags")
+        item.label = L("标签")
+        item.view = view
+        return item
+    }
+
+    private func sidebarTabItem() -> NSTabViewItem {
+        let view = SidebarSettingsView(frame: NSRect(x: 0, y: 0, width: 560, height: 520))
+        let item = NSTabViewItem(identifier: "sidebar")
+        item.label = L("边栏")
+        item.view = view
+        return item
+    }
+
+    private func advancedTabItem() -> NSTabViewItem {
+        let view = AdvancedSettingsView(frame: NSRect(x: 0, y: 0, width: 560, height: 520))
+        let item = NSTabViewItem(identifier: "advanced")
+        item.label = L("高级")
+        item.view = view
+        return item
     }
 
     private func contextMenuTabItem() -> NSTabViewItem {
@@ -2373,8 +2398,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     private func generalTabItem() -> NSTabViewItem {
-        // 内容比视口高一点，给合并卡片（磁盘容量 / Language / 截图）留完整空间
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 640))
+        // 内容比视口高一点，给开启新窗口 / 默认文件管理器 / 合并卡片留完整空间
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 690))
         let titleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
         let rowFont = NSFont.systemFont(ofSize: 13)
 
@@ -2388,19 +2413,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let rowH: CGFloat = 26            // 主控件行高
         let labelInset: CGFloat = 3       // 20pt 标签在 26pt 行内垂直居中
 
+        // 开启新窗口时打开（参考访达「通用」设置）
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 638, width: cardW, height: 44)))
+        view.addSubview(makeLabel(L("开启新窗口时打开"), frame: NSRect(x: labelX, y: 649, width: labelW, height: 20),
+                                  alignment: .right))
+        let newWindowPopup = NSPopUpButton(frame: NSRect(x: controlX, y: 647, width: 240, height: rowH), pullsDown: false)
+        for target in NewWindowTarget.allCases {
+            newWindowPopup.addItem(withTitle: target.title)
+        }
+        let selectedIdx = NewWindowTarget.allCases.firstIndex(of: AppSettings.newWindowTarget) ?? 0
+        newWindowPopup.selectItem(at: selectedIdx)
+        newWindowPopup.target = self
+        newWindowPopup.action = #selector(changeNewWindowTarget(_:))
+        view.addSubview(newWindowPopup)
+
         // 当前用户的系统文件夹关联。
-        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 575, width: cardW, height: 59)))
-        view.addSubview(makeLabel(L("默认文件管理器"), frame: NSRect(x: labelX, y: 598, width: labelW, height: 20),
+        view.addSubview(SettingCardView(frame: NSRect(x: cardX, y: 572, width: cardW, height: 59)))
+        view.addSubview(makeLabel(L("默认文件管理器"), frame: NSRect(x: labelX, y: 595, width: labelW, height: 20),
                                   alignment: .right))
         let makeDefault = NSButton(title: L("设为 XSpaceMac…"), target: self, action: #selector(makeDefaultFileManager))
-        makeDefault.frame = NSRect(x: controlX, y: 599, width: 136, height: rowH)
+        makeDefault.frame = NSRect(x: controlX, y: 596, width: 136, height: rowH)
         makeDefault.bezelStyle = .rounded
         view.addSubview(makeDefault)
         let restoreFinder = NSButton(title: L("恢复访达…"), target: self, action: #selector(restoreFinderAsDefault))
-        restoreFinder.frame = NSRect(x: controlX + 142, y: 599, width: 124, height: rowH)
+        restoreFinder.frame = NSRect(x: controlX + 142, y: 596, width: 124, height: rowH)
         restoreFinder.bezelStyle = .rounded
         view.addSubview(restoreFinder)
-        let defaultLabel = makeLabel("", frame: NSRect(x: controlX, y: 578, width: rightEdge - controlX, height: 17))
+        let defaultLabel = makeLabel("", frame: NSRect(x: controlX, y: 575, width: rightEdge - controlX, height: 17))
         defaultLabel.font = .systemFont(ofSize: 11)
         defaultLabel.lineBreakMode = .byTruncatingTail
         defaultFileManagerLabel = defaultLabel
@@ -2986,6 +3025,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func toggleHiddenCheckbox(_ sender: NSButton) {
         AppSettings.showHiddenFiles = sender.state == .on
         for controller in controllers.values { controller.refresh() }
+    }
+
+    @objc private func changeNewWindowTarget(_ sender: NSPopUpButton) {
+        let idx = sender.indexOfSelectedItem
+        guard NewWindowTarget.allCases.indices.contains(idx) else { return }
+        let chosen = NewWindowTarget.allCases[idx]
+        if chosen == .custom {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.title = L("选择开启新窗口时打开的文件夹")
+            if panel.runModal() == .OK, let url = panel.url {
+                AppSettings.newWindowCustomPath = url.path
+                AppSettings.newWindowTarget = .custom
+                sender.item(at: idx)?.title = NewWindowTarget.custom.title
+            } else {
+                let prev = NewWindowTarget.allCases.firstIndex(of: AppSettings.newWindowTarget) ?? 0
+                sender.selectItem(at: prev)
+            }
+        } else {
+            AppSettings.newWindowTarget = chosen
+        }
     }
 
     @objc private func toggleConfirmCheckbox(_ sender: NSButton) {
