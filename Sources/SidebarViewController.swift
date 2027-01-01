@@ -12,15 +12,55 @@ protocol SidebarDelegate: AnyObject {
     func sidebarCurrentURL(_ sidebar: SidebarViewController) -> URL
     func sidebarDidRequestAddBookmark(_ sidebar: SidebarViewController)
     func sidebarDidDropFiles(_ sidebar: SidebarViewController)
+    func sidebarDidSelectRecents(_ sidebar: SidebarViewController)
+    func sidebar(_ sidebar: SidebarViewController, didSelectTag tag: FinderTagItem)
 }
 
     private enum SidebarMetrics {
         static let stashHeight: CGFloat = 114
         static let bottomBarHeight: CGFloat = 26
-        static let capacityTrackWidth: CGFloat = 48
-        static let capacityTrackHeight: CGFloat = 13
+        static let capacityTrackHeight: CGFloat = 4
         static let ejectReserve: CGFloat = 16
     }
+
+struct VolumeCapacity {
+    let total: Int64
+    let available: Int64
+
+    var used: Int64 { total - available }
+    var usedFraction: CGFloat { CGFloat(Double(used) / Double(total)) }
+
+    private func format(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+    }
+
+    func summary(mode: SidebarCapacityMode) -> String {
+        let percent = Double(usedFraction).formatted(.percent.precision(.fractionLength(0)))
+        let amount = mode == .used ? format(used) : L("可用 \(format(available))")
+        return "\(L("已用 \(percent)")) · \(amount)"
+    }
+
+    var details: String {
+        [L("已用 \(format(used))"), L("可用 \(format(available))"), L("总容量 \(format(total))")].joined(separator: "\n")
+    }
+}
+
+private final class CapacityBarView: NSView {
+    var usedFraction: CGFloat = 0 { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        NSColor.separatorColor.setFill()
+        track.fill()
+
+        guard usedFraction > 0 else { return }
+        let fill = NSRect(x: 0, y: 0, width: max(radius, bounds.width * usedFraction), height: bounds.height)
+            .intersection(bounds)
+        NSColor.labelColor.setFill()
+        NSBezierPath(roundedRect: fill, xRadius: radius, yRadius: radius).fill()
+    }
+}
 
 /// 生成类似 QSpace Pro 侧边栏工作区的圆角实心小方块图标（当前工作区蓝色，其余浅灰）
 private func workspaceBadgeIcon(active: Bool) -> NSImage {
@@ -254,7 +294,7 @@ private final class SidebarStashItemCell: NSTableCellView {
         let icon = NSWorkspace.shared.icon(forFile: url.path)
         icon.size = NSSize(width: 14, height: 14)
         iconV.image = icon
-        nameL.stringValue = url.lastPathComponent
+        nameL.stringValue = QuickAccessItem.localizedDisplayName(for: url)
         toolTip = url.path
     }
 
@@ -270,23 +310,18 @@ private final class SidebarStashItemCell: NSTableCellView {
 
 private final class SidebarCellView: NSTableCellView {
     let ejectButton = NSButton(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.ejectReserve, height: 16))
-    private let capacityTrack = NSView(frame: .zero)
-    private let capacityFill = NSView(frame: .zero)
+    let chevronButton = NSButton(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
+    private let capacityTrack = CapacityBarView(frame: .zero)
     private let capacityLabel = NSTextField(labelWithString: "")
     var onEject: (() -> Void)?
+    var onToggleCollapse: (() -> Void)?
     var isHeaderRow = false
     var showsEject = false {
         didSet { ejectButton.isHidden = !showsEject; needsLayout = true }
     }
-    var showsCapacity = false {
-        didSet {
-            capacityTrack.isHidden = !showsCapacity
-            capacityLabel.isHidden = !showsCapacity
-            needsLayout = true
-        }
+    var showsChevron = false {
+        didSet { chevronButton.isHidden = !showsChevron; needsLayout = true }
     }
-    private var usedFraction: CGFloat = 0
-
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         let icon = NSImageView(frame: NSRect(x: 10, y: 3, width: 16, height: 16))
@@ -313,21 +348,21 @@ private final class SidebarCellView: NSTableCellView {
         ejectButton.isHidden = true
         addSubview(ejectButton)
 
-        capacityTrack.wantsLayer = true
-        capacityTrack.layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-        capacityTrack.layer?.cornerRadius = SidebarMetrics.capacityTrackHeight / 2
-        capacityTrack.alphaValue = 0.5
-        capacityFill.wantsLayer = true
-        capacityFill.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        capacityFill.layer?.cornerRadius = SidebarMetrics.capacityTrackHeight / 2
-        capacityTrack.addSubview(capacityFill)
+        chevronButton.bezelStyle = .regularSquare
+        chevronButton.isBordered = false
+        chevronButton.imagePosition = .imageOnly
+        chevronButton.contentTintColor = .secondaryLabelColor
+        chevronButton.target = self
+        chevronButton.action = #selector(toggleCollapseTapped)
+        chevronButton.isHidden = true
+        addSubview(chevronButton)
+
         capacityTrack.isHidden = true
         addSubview(capacityTrack)
 
-        capacityLabel.font = NSFont.boldSystemFont(ofSize: 8.5)
-        capacityLabel.textColor = .white
-        capacityLabel.alignment = .center
-        capacityLabel.lineBreakMode = .byClipping
+        capacityLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        capacityLabel.textColor = .labelColor
+        capacityLabel.lineBreakMode = .byTruncatingTail
         capacityLabel.isEditable = false
         capacityLabel.isSelectable = false
         capacityLabel.drawsBackground = false
@@ -340,29 +375,39 @@ private final class SidebarCellView: NSTableCellView {
 
     func configure(image: NSImage?, title: String, header: Bool, eject: Bool,
                    emphasized: Bool = false,
+                   iconTint: NSColor? = nil,
+                   collapsible: Bool = false,
+                   collapsed: Bool = false,
                    capacityText: String? = nil, capacityToolTip: String? = nil,
-                   capacityUsed: CGFloat = 0) {
+                   capacityUsed: CGFloat? = nil) {
         isHeaderRow = header
         imageView?.image = image
+        imageView?.contentTintColor = iconTint
         imageView?.isHidden = header || image == nil
         textField?.stringValue = title
         showsEject = eject
-        if let text = capacityText {
-            showsCapacity = true
-            usedFraction = max(0, min(1, capacityUsed))
-            capacityLabel.stringValue = text.uppercased()
-            capacityLabel.toolTip = capacityToolTip ?? text
-        } else {
-            showsCapacity = false
+        showsChevron = header && collapsible
+        if showsChevron {
+            let symbolName = collapsed ? "chevron.right" : "chevron.down"
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            chevronButton.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg)
         }
+        capacityLabel.isHidden = capacityText == nil
+        capacityLabel.stringValue = capacityText ?? ""
+        capacityLabel.setAccessibilityLabel(capacityText)
+        capacityTrack.isHidden = capacityUsed == nil
+        capacityTrack.usedFraction = capacityUsed ?? 0
+        toolTip = capacityToolTip ?? title
         textField?.font = header
-            ? NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            ? NSFont.systemFont(ofSize: 11, weight: .semibold)
             : NSFont.systemFont(ofSize: 12.5, weight: emphasized ? .medium : .regular)
         textField?.textColor = header ? .secondaryLabelColor : .labelColor
         needsLayout = true
     }
 
     @objc private func ejectTapped() { onEject?() }
+    @objc private func toggleCollapseTapped() { onToggleCollapse?() }
 
     override func layout() {
         super.layout()
@@ -370,23 +415,21 @@ private final class SidebarCellView: NSTableCellView {
         let h = bounds.height
         let iconX: CGFloat = 10
         let textX: CGFloat = isHeaderRow ? 10 : 31
-        imageView?.frame = NSRect(x: iconX, y: floor((h - 16) / 2), width: 16, height: 16)
+        let hasSubtitle = !capacityLabel.isHidden
+        let titleY = hasSubtitle ? h - 21 : floor((h - 17) / 2)
+        imageView?.frame = NSRect(x: iconX, y: titleY, width: 16, height: 16)
 
-        let trackWidth = showsCapacity ? SidebarMetrics.capacityTrackWidth : 0
         let reserve = SidebarMetrics.ejectReserve
         let rightPad: CGFloat = 8
-        let ejectSpace: CGFloat = showsEject ? reserve + 4 : 0
-        let rightInset: CGFloat = showsCapacity
-            ? rightPad + ejectSpace + trackWidth + 6
-            : (showsEject ? rightPad + reserve + 4 : 8)
-        textField?.frame = NSRect(x: textX, y: floor((h - 17) / 2), width: max(36, width - textX - rightInset), height: 17)
-        ejectButton.frame = NSRect(x: max(textX, width - reserve - rightPad), y: floor((h - 14) / 2), width: reserve, height: 14)
-        if showsCapacity {
-            let trackX = max(textX, width - trackWidth - rightPad - ejectSpace)
-            let trackY = floor((h - SidebarMetrics.capacityTrackHeight) / 2)
-            capacityTrack.frame = NSRect(x: trackX, y: trackY, width: trackWidth, height: SidebarMetrics.capacityTrackHeight)
-            capacityFill.frame = NSRect(x: 0, y: 0, width: usedFraction * trackWidth, height: SidebarMetrics.capacityTrackHeight)
-            capacityLabel.frame = NSRect(x: trackX, y: trackY, width: trackWidth, height: SidebarMetrics.capacityTrackHeight)
+        let rightSpace: CGFloat = (showsEject || showsChevron) ? reserve + 4 : 0
+        let contentWidth = max(0, width - textX - rightPad)
+        textField?.frame = NSRect(x: textX, y: titleY, width: max(0, contentWidth - rightSpace), height: 17)
+        ejectButton.frame = NSRect(x: max(textX, width - reserve - rightPad), y: titleY, width: reserve, height: 16)
+        chevronButton.frame = NSRect(x: max(textX, width - reserve - rightPad), y: floor((h - 16) / 2), width: 16, height: 16)
+        if hasSubtitle {
+            let barHeight = SidebarMetrics.capacityTrackHeight
+            capacityLabel.frame = NSRect(x: textX, y: capacityTrack.isHidden ? 3 : 9, width: contentWidth, height: 15)
+            capacityTrack.frame = NSRect(x: textX, y: 4, width: contentWidth, height: barHeight)
         }
     }
 }
@@ -398,40 +441,50 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let title: String
         let url: URL?
         let icon: NSImage?
+        let iconTint: NSColor?
         let isHeader: Bool
-        let isQuickAccess: Bool
+        let sectionKey: String?
+        let isCollapsed: Bool
         let isBookmark: Bool
+        let isRecents: Bool
+        let tagItem: FinderTagItem?
         let canEject: Bool
         let nasMount: NASMount?
         let workspace: SavedWorkspace?
         let isActiveWorkspace: Bool
         let capacityText: String?
         let capacityToolTip: String?
-        let capacityUsed: CGFloat
+        let capacityUsed: CGFloat?
 
-        static func header(_ title: String) -> Entry {
-            Entry(title: title, url: nil, icon: nil, isHeader: true,
-                  isQuickAccess: false, isBookmark: false, canEject: false,
+        static func header(_ title: String, sectionKey: String? = nil, collapsed: Bool = false) -> Entry {
+            Entry(title: title, url: nil, icon: nil, iconTint: nil, isHeader: true,
+                  sectionKey: sectionKey, isCollapsed: collapsed,
+                  isBookmark: false, isRecents: false, tagItem: nil, canEject: false,
                   nasMount: nil, workspace: nil, isActiveWorkspace: false,
-                  capacityText: nil, capacityToolTip: nil, capacityUsed: 0)
+                  capacityText: nil, capacityToolTip: nil, capacityUsed: nil)
         }
 
-        static func item(_ title: String, _ url: URL, _ icon: NSImage?,
-                         quickAccess: Bool = false, bookmark: Bool = false, ejectable: Bool = false,
+        static func item(_ title: String, _ url: URL?, _ icon: NSImage?,
+                         iconTint: NSColor? = nil,
+                         bookmark: Bool = false, recents: Bool = false,
+                         tagItem: FinderTagItem? = nil,
+                         ejectable: Bool = false,
                          nasMount: NASMount? = nil,
                          capacityText: String? = nil, capacityToolTip: String? = nil,
-                         capacityUsed: CGFloat = 0) -> Entry {
-            Entry(title: title, url: url, icon: icon, isHeader: false,
-                  isQuickAccess: quickAccess, isBookmark: bookmark, canEject: ejectable,
+                         capacityUsed: CGFloat? = nil) -> Entry {
+            Entry(title: title, url: url, icon: icon, iconTint: iconTint, isHeader: false,
+                  sectionKey: nil, isCollapsed: false,
+                  isBookmark: bookmark, isRecents: recents, tagItem: tagItem, canEject: ejectable,
                   nasMount: nasMount, workspace: nil, isActiveWorkspace: false,
                   capacityText: capacityText, capacityToolTip: capacityToolTip, capacityUsed: capacityUsed)
         }
 
         static func workspaceItem(_ ws: SavedWorkspace, active: Bool) -> Entry {
-            Entry(title: ws.name, url: nil, icon: workspaceBadgeIcon(active: active), isHeader: false,
-                  isQuickAccess: false, isBookmark: false, canEject: false,
+            Entry(title: ws.name, url: nil, icon: workspaceBadgeIcon(active: active), iconTint: nil, isHeader: false,
+                  sectionKey: nil, isCollapsed: false,
+                  isBookmark: false, isRecents: false, tagItem: nil, canEject: false,
                   nasMount: nil, workspace: ws, isActiveWorkspace: active,
-                  capacityText: nil, capacityToolTip: nil, capacityUsed: 0)
+                  capacityText: nil, capacityToolTip: nil, capacityUsed: nil)
         }
     }
 
@@ -564,12 +617,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                                     name: NSWorkspace.didUnmountNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(customPathsChanged),
                                                name: .xspaceCustomPathsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(customPathsChanged),
+                                               name: .xspaceBookmarksChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(capacityModeChanged),
                                                name: .xspaceSidebarCapacityModeChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(workspacesChanged),
                                                name: .xspaceWorkspacesChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
                                                name: .xspaceAppearanceModeChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(customPathsChanged),
+                                               name: .xspaceFinderTagsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(customPathsChanged),
+                                               name: .xspaceSidebarConfigChanged, object: nil)
         rebuild()
     }
 
@@ -615,51 +674,73 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         return Symbol.image(fallbackSymbol)
     }
 
+    /// 访达风格边栏 SF Symbol（个人收藏用蓝色、位置用中性灰）
+    private func finderSymbol(_ name: String, fallback: String = "folder") -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg)
+            ?? Symbol.image(fallback)
+        img?.isTemplate = true
+        return img
+    }
+
+    private func favoriteSymbol(for path: String, home: URL) -> NSImage? {
+        let norm = AppSettings.bookmarkPath(path)
+        if norm == AppSettings.bookmarkPath("/Applications") || norm == AppSettings.bookmarkPath("/System/Applications") {
+            return finderSymbol("app.badge", fallback: "square.grid.2x2")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Desktop").path) {
+            return finderSymbol("macwindow", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Downloads").path) {
+            return finderSymbol("arrow.down.circle", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Documents").path) {
+            return finderSymbol("doc.text", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Movies").path) {
+            return finderSymbol("film", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Music").path) {
+            return finderSymbol("music.note", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent("Pictures").path) {
+            return finderSymbol("photo", fallback: "folder")
+        }
+        if norm == AppSettings.bookmarkPath(home.appendingPathComponent(".Trash").path) {
+            return finderSymbol("trash", fallback: "trash")
+        }
+        if norm == AppSettings.bookmarkPath(home.path) {
+            return finderSymbol("house", fallback: "folder")
+        }
+        return finderSymbol("folder")
+    }
+
     func rebuild() {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
+        let visibility = AppSettings.sidebarVisibility
+        let collapsed = AppSettings.collapsedSidebarSections
+        let favoriteTint = NSColor.controlAccentColor
+        let locationTint = NSColor.secondaryLabelColor
         var list: [Entry] = []
 
-        // 1. 「书签」：使用 macOS 彩色系统目录图标（与 QSpace Pro 一致：桌面/下载/文稿/影片/音乐/图片/个人/应用程序/废纸篓 + 用户书签）
-        list.append(.header(L("书签")))
-        var seenPaths = Set<String>()
-
-        func appendBookmarkFolder(title: String, url: URL, quickAccess: Bool = true, bookmark: Bool = false) {
-            let norm = url.standardizedFileURL.path
-            guard !seenPaths.contains(norm) else { return }
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: norm, isDirectory: &isDir), isDir.boolValue else { return }
-            seenPaths.insert(norm)
-            list.append(.item(title, url, nativeIcon(for: url), quickAccess: quickAccess, bookmark: bookmark))
+        // 0. 顶部「最近使用」（与访达侧边栏一致）
+        if visibility.showRecents {
+            list.append(.item(L("最近使用"), nil, finderSymbol("clock", fallback: "clock"),
+                              iconTint: favoriteTint, recents: true))
         }
 
-        let standardBookmarks: [(String, URL)] = [
-            (L("桌面"), fm.urls(for: .desktopDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Desktop")),
-            (L("下载"), fm.urls(for: .downloadsDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Downloads")),
-            (L("文稿"), fm.urls(for: .documentDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Documents")),
-            (L("影片"), fm.urls(for: .moviesDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Movies")),
-            (L("音乐"), fm.urls(for: .musicDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Music")),
-            (L("图片"), fm.urls(for: .picturesDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Pictures")),
-            (home.lastPathComponent, home),
-            (L("应用程序"), URL(fileURLWithPath: "/Applications"))
-        ]
-        for (title, url) in standardBookmarks {
-            appendBookmarkFolder(title: title, url: url, quickAccess: false)
+        // 1. 「个人收藏」（参考访达：蓝色 SF Symbol 图标 + 收藏列表）
+        if visibility.showFavorites {
+            list.append(.header(L("个人收藏")))
+            for item in AppSettings.quickAccessItems {
+                let icon = favoriteSymbol(for: item.path, home: home)
+                list.append(.item(item.displayTitle, item.url, icon, iconTint: favoriteTint, bookmark: true))
+            }
         }
-        // 追加用户自定义的快速访问项与书签
-        for item in AppSettings.quickAccessItems {
-            appendBookmarkFolder(title: L(item.title.isEmpty ? item.url.lastPathComponent : item.title),
-                                 url: item.url, quickAccess: true)
-        }
-        for url in AppSettings.bookmarks {
-            appendBookmarkFolder(title: url.lastPathComponent, url: url, quickAccess: false, bookmark: true)
-        }
-        let trashURL = home.appendingPathComponent(".Trash")
-        let trashIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kTrashIcon)))
-        trashIcon.size = NSSize(width: 16, height: 16)
-        list.append(.item(L("废纸篓"), trashURL, trashIcon))
 
-        // 2. 「服务器」：已配置的 NAS 共享 + 外部/本地卷
+        // 2. 「位置」（可折叠：iCloud 云盘 / 个人主目录 / 本机磁盘 / 外置磁盘 / 服务器与 NAS / 废纸篓）
+        let manager = NASManager.shared
         let nasMounts = AppSettings.nasMounts
         let nasMountRoot = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("XSpace/NASMounts", isDirectory: true).standardizedFileURL.path
@@ -673,48 +754,77 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 return !volNorm.hasPrefix(nasMountRoot + "/") && !configuredNASPaths.contains(volNorm)
             }
 
-        if !nasMounts.isEmpty || !mountedVolumes.isEmpty {
-            list.append(.header(L("服务器")))
-            let manager = NASManager.shared
-            for nas in nasMounts {
-                let mountedPath = manager.resolvedMountedPath(for: nas)
-                let mounted = mountedPath != nil
-                let url = URL(fileURLWithPath: mountedPath ?? manager.mountPath(for: nas), isDirectory: true)
-                let cleanName = nas.displayName.hasPrefix("NAS · ")
-                    ? String(nas.displayName.dropFirst(6))
-                    : nas.displayName
-                let title = cleanName
-                let icon: NSImage?
-                if mounted {
-                    // 绝不在主线程对网络挂载点调用 fileExists / icon(forFile:)，防止 NAS 离线时卡死主线程
-                    let serverIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kGenericFileServerIcon)))
-                    serverIcon.size = NSSize(width: 16, height: 16)
-                    icon = serverIcon
-                } else {
-                    icon = Symbol.image("network", fallback: "externaldrive")
+        let iCloudURL = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        let hasICloud = visibility.showICloud && fm.fileExists(atPath: iCloudURL.path)
+        let trashURL = home.appendingPathComponent(".Trash", isDirectory: true)
+        let hasAnyLocation = hasICloud || visibility.showHome || visibility.showTrash
+            || (visibility.showServers && !nasMounts.isEmpty)
+            || ((visibility.showLocalDisks || visibility.showExternalDisks || visibility.showServers) && !mountedVolumes.isEmpty)
+
+        if hasAnyLocation {
+            let locationsCollapsed = collapsed.contains("locations")
+            list.append(.header(L("位置"), sectionKey: "locations", collapsed: locationsCollapsed))
+            if !locationsCollapsed {
+                if hasICloud {
+                    list.append(.item(L("iCloud 云盘"), iCloudURL, finderSymbol("icloud", fallback: "folder"),
+                                      iconTint: locationTint))
                 }
-                list.append(.item(title, url, icon, ejectable: mounted, nasMount: nas))
+                if visibility.showHome {
+                    list.append(.item(home.lastPathComponent, home, finderSymbol("house", fallback: "folder"),
+                                      iconTint: locationTint))
+                }
+                let networkCapacities = manager.cachedNetworkCapacities()
+                let mode = AppSettings.sidebarCapacityMode
+                for volume in mountedVolumes {
+                    let isNetVol = manager.isNetworkPath(volume.path)
+                    let ejectable = isNetVol ? true : isEjectable(volume)
+                    if isNetVol && !visibility.showServers { continue }
+                    if !isNetVol && ejectable && !visibility.showExternalDisks { continue }
+                    if !isNetVol && !ejectable && !visibility.showLocalDisks { continue }
+
+                    let name = volume.path == "/" ? fm.displayName(atPath: "/") : (volume.lastPathComponent.isEmpty ? L("磁盘") : volume.lastPathComponent)
+                    let capacity = isNetVol ? networkCapacities[AppSettings.bookmarkPath(volume.path)] : volumeCapacity(volume)
+                    let symbolName = isNetVol ? "network" : (ejectable ? "externaldrive" : "internaldrive")
+                    list.append(.item(name, volume, finderSymbol(symbolName, fallback: "internaldrive"),
+                                      iconTint: locationTint,
+                                      ejectable: ejectable,
+                                      capacityText: capacity?.summary(mode: mode) ?? L("容量不可用"),
+                                      capacityToolTip: capacity?.details, capacityUsed: capacity?.usedFraction))
+                }
+                if visibility.showServers {
+                    for nas in nasMounts {
+                        let mountedPath = manager.resolvedMountedPath(for: nas)
+                        let mounted = mountedPath != nil
+                        let url = URL(fileURLWithPath: mountedPath ?? manager.mountPath(for: nas), isDirectory: true)
+                        let cleanName = nas.displayName.hasPrefix("NAS · ")
+                            ? String(nas.displayName.dropFirst(6))
+                            : nas.displayName
+                        let capacity = mountedPath.flatMap { networkCapacities[AppSettings.bookmarkPath($0)] }
+                        list.append(.item(cleanName, url,
+                                          finderSymbol(mounted ? "externaldrive.connected.to.line.below" : "network", fallback: "network"),
+                                          iconTint: locationTint,
+                                          ejectable: mounted, nasMount: nas,
+                                          capacityText: capacity?.summary(mode: mode) ?? L(mounted ? "容量不可用" : "未连接"),
+                                          capacityToolTip: capacity?.details, capacityUsed: capacity?.usedFraction))
+                    }
+                }
+                if visibility.showTrash {
+                    list.append(.item(L("废纸篓"), trashURL, finderSymbol("trash", fallback: "trash"),
+                                      iconTint: locationTint))
+                }
             }
-            for volume in mountedVolumes {
-                let isNetVol = manager.isNetworkPath(volume.path)
-                let name = volume.path == "/" ? fm.displayName(atPath: "/") : (volume.lastPathComponent.isEmpty ? L("磁盘") : volume.lastPathComponent)
-                let ejectable = isNetVol ? true : isEjectable(volume)
-                let capacity = isNetVol ? nil : volumeCapacity(volume)
-                let showUsed = AppSettings.sidebarCapacityMode == .used
-                let capacityText = capacity.map { showUsed ? $0.usedText : $0.availableText }
-                let capacityToolTip = capacityText.map { showUsed ? L("已使用 \($0)") : L("剩余可用 \($0)") }
-                let volIcon: NSImage?
-                if isNetVol {
-                    let serverIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kGenericFileServerIcon)))
-                    serverIcon.size = NSSize(width: 16, height: 16)
-                    volIcon = serverIcon
-                } else {
-                    volIcon = nativeIcon(for: volume, fallbackSymbol: ejectable ? "externaldrive" : "internaldrive")
+        }
+
+        // 3. 「标签」（可折叠：展示在边栏中启用的颜色标签，点击按标签筛选文件）
+        let visibleTags = AppSettings.finderTags.filter(\.showInSidebar)
+        if visibility.showTags && !visibleTags.isEmpty {
+            let tagsCollapsed = collapsed.contains("tags")
+            list.append(.header(L("标签"), sectionKey: "tags", collapsed: tagsCollapsed))
+            if !tagsCollapsed {
+                for tag in visibleTags {
+                    list.append(.item(tag.displayName, nil, tag.color.dotImage(diameter: 12),
+                                      iconTint: nil, tagItem: tag))
                 }
-                list.append(.item(name, volume, volIcon,
-                                  ejectable: ejectable,
-                                  capacityText: capacityText, capacityToolTip: capacityToolTip,
-                                  capacityUsed: capacity?.used ?? 0))
             }
         }
 
@@ -722,16 +832,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tableView.reloadData()
     }
 
-    private func volumeCapacity(_ url: URL) -> (availableText: String, usedText: String, used: CGFloat)? {
-        guard let values = try? url.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey, .volumeTotalCapacityKey
-        ]), let total = values.volumeTotalCapacity, total > 0 else { return nil }
-        let available = values.volumeAvailableCapacityForImportantUsage ?? Int64(values.volumeAvailableCapacity ?? 0)
-        func text(_ bytes: Int64) -> String {
-            String(format: "%.0fG", Double(max(0, bytes)) / 1_000_000_000)
-        }
-        let used = CGFloat(max(0, min(1, 1 - Double(available) / Double(total))))
-        return (text(available), text(Int64(total) - available), used)
+    private func toggleSectionCollapse(_ key: String) {
+        var set = AppSettings.collapsedSidebarSections
+        if set.contains(key) { set.remove(key) } else { set.insert(key) }
+        AppSettings.collapsedSidebarSections = set
+        rebuild()
+    }
+
+    private func volumeCapacity(_ url: URL) -> VolumeCapacity? {
+        guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeTotalCapacityKey]),
+              let total = values.volumeTotalCapacity, total > 0,
+              let available = values.volumeAvailableCapacity else { return nil }
+        return VolumeCapacity(total: Int64(total), available: Int64(max(0, min(available, total))))
     }
 
     private func isEjectable(_ url: URL) -> Bool {
@@ -750,7 +862,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard row < entries.count else { return 25 }
-        return entries[row].isHeader ? 22 : 25
+        let entry = entries[row]
+        if entry.isHeader { return 22 }
+        if entry.capacityUsed != nil { return 47 }
+        return entry.capacityText == nil ? 25 : 39
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -768,6 +883,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             header: entry.isHeader,
             eject: entry.canEject,
             emphasized: entry.isActiveWorkspace,
+            iconTint: entry.iconTint,
+            collapsible: entry.sectionKey != nil,
+            collapsed: entry.isCollapsed,
             capacityText: entry.capacityText,
             capacityToolTip: entry.capacityToolTip,
             capacityUsed: entry.capacityUsed
@@ -777,6 +895,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let row = self.tableView.row(for: cell)
             guard row >= 0 else { return }
             self.ejectVolume(at: row)
+        }
+        cell.onToggleCollapse = { [weak self] in
+            guard let self, let key = entry.sectionKey else { return }
+            self.toggleSectionCollapse(key)
         }
         return cell
     }
@@ -857,11 +979,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             add(L("推出"), #selector(ejectMenuItem(_:)), object: url)
             menu.addItem(.separator())
         }
-        if entry.isQuickAccess, let url = entry.url {
-            add(L("从快速访问移除"), #selector(removeCustomPathItem(_:)), object: url)
-        }
         if entry.isBookmark, let url = entry.url {
             add(L("移除书签"), #selector(removeBookmarkItem(_:)), object: url)
+        }
+        if let url = entry.url, FileOperations.isInTrash(url) {
+            add(L("清倒废纸篓…"), #selector(emptyTrashMenuItem))
         }
         return menu.items.isEmpty ? nil : menu
     }
@@ -905,7 +1027,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let row = tableView.selectedRow
         guard row >= 0, row < entries.count else { return }
         let entry = entries[row]
-        if let ws = entry.workspace {
+        if entry.isHeader, let key = entry.sectionKey {
+            toggleSectionCollapse(key)
+        } else if entry.isRecents {
+            delegate?.sidebarDidSelectRecents(self)
+        } else if let tag = entry.tagItem {
+            delegate?.sidebar(self, didSelectTag: tag)
+        } else if let ws = entry.workspace {
             delegate?.sidebar(self, didSelectWorkspace: ws)
         } else if let nas = entry.nasMount {
             delegate?.sidebar(self, didRequestOpenNAS: nas, inNewTab: false, inOtherPane: false)
@@ -955,15 +1083,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         delegate?.sidebarDidRequestAddBookmark(self)
     }
 
-    @objc private func removeCustomPathItem(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL else { return }
-        AppSettings.removeQuickAccess(path: url.path)
-        rebuild()
-    }
-
     @objc private func removeBookmarkItem(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        AppSettings.bookmarks = AppSettings.bookmarks.filter { $0.standardizedFileURL != url.standardizedFileURL }
-        rebuild()
+        let previous = AppSettings.quickAccessItems
+        AppSettings.removeQuickAccess(path: url.path)
+        FileUndoStack.shared.record(L("移除个人收藏（\(url.lastPathComponent)）")) {
+            AppSettings.quickAccessItems = previous
+        }
+    }
+
+    @objc private func emptyTrashMenuItem() {
+        appDelegate.emptyTrashWithConfirm()
     }
 }

@@ -117,7 +117,10 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
         }
         view.addSubview(stashBarView)
 
-        let restoredSession: LastSessionState? = (!isStandalone && forcedLayout == nil && initialURL == nil)
+        let configuredStartupURL = (!isStandalone && forcedLayout == nil && initialURL == nil)
+            ? AppSettings.resolvedNewWindowURL()
+            : nil
+        let restoredSession: LastSessionState? = (!isStandalone && forcedLayout == nil && initialURL == nil && configuredStartupURL == nil)
             ? AppSettings.lastSession
             : nil
 
@@ -236,6 +239,8 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
                 }
             } else if index == 0, let initialURL, previousSnapshots.isEmpty {
                 initialDir = initialURL
+            } else if index == 0, let configured = AppSettings.resolvedNewWindowURL(), previousSnapshots.isEmpty {
+                initialDir = configured
             } else if let prev,
                       let first = (prev.tabPaths.indices.contains(prev.activeTabIndex) ? prev.tabPaths[prev.activeTabIndex] : prev.tabPaths.first) {
                 initialDir = URL(fileURLWithPath: first)
@@ -832,6 +837,16 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
         activePane.activate()
     }
 
+    func sidebarDidSelectRecents(_ sidebar: SidebarViewController) {
+        activePane.showRecents()
+        activePane.activate()
+    }
+
+    func sidebar(_ sidebar: SidebarViewController, didSelectTag tag: FinderTagItem) {
+        activePane.showTag(tag)
+        activePane.activate()
+    }
+
     func sidebar(_ sidebar: SidebarViewController, didRequestOpenNAS mount: NASMount, inNewTab: Bool, inOtherPane: Bool) {
         openNAS(mount, inNewTab: inNewTab, inOtherPane: inOtherPane)
     }
@@ -899,15 +914,7 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     func sidebarCurrentURL(_ sidebar: SidebarViewController) -> URL { activePane.currentURL }
 
     func sidebarDidRequestAddBookmark(_ sidebar: SidebarViewController) {
-        let url = activePane.currentURL
-        var bookmarks = AppSettings.bookmarks
-        if bookmarks.contains(url) {
-            bookmarks.removeAll { $0 == url }
-        } else {
-            bookmarks.append(url)
-        }
-        AppSettings.bookmarks = bookmarks
-        sidebar.rebuild()
+        AppSettings.addBookmark(activePane.currentURL)
     }
 
     func sidebarDidDropFiles(_ sidebar: SidebarViewController) {
@@ -915,7 +922,7 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     }
 
     private func windowTitle() -> String {
-        let name = activePane.currentURL.lastPathComponent
+        let name = QuickAccessItem.localizedDisplayName(for: activePane.currentURL)
         return "XSpaceMac — \(name.isEmpty ? "/" : name)"
     }
 
@@ -962,6 +969,26 @@ final class MainViewController: NSViewController, PaneDelegate, SidebarDelegate,
     func trashSelected() { activePane.trashSelected() }
     func trashSelectedWithoutConfirm() { activePane.trashSelectedItems(confirm: false) }
     func deleteSelectedPermanently() { activePane.deleteSelectedPermanently() }
+
+    func emptyTrash(confirm: Bool = true) {
+        let trashURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash", isDirectory: true)
+        let count = (try? FileManager.default.contentsOfDirectory(at: trashURL, includingPropertiesForKeys: nil, options: []).count) ?? 0
+        guard count > 0 else {
+            activePane.showTransientStatus(L("废纸篓已经是空的"))
+            return
+        }
+        if confirm && AppSettings.warnBeforeEmptyingTrash {
+            let msg = L("确定要永久抹掉废纸篓中的 \(count) 个项目吗？此操作无法撤销。")
+            guard Dialog.confirm(title: L("清倒废纸篓"), message: msg, confirmTitle: L("清倒废纸篓"), window: view.window) else { return }
+        }
+        let result = FileOperations.emptyUserTrash()
+        panes.forEach { $0.refresh() }
+        if !result.failures.isEmpty {
+            Dialog.alert(title: L("部分项目未能删除"), message: result.failures.joined(separator: "\n"), window: view.window)
+        } else if result.removed > 0 {
+            activePane.showTransientStatus(L("已清倒废纸篓（\(result.removed) 个项目）"))
+        }
+    }
     func selectAll() { activePane.selectAllItems() }
     func invertSelection() { activePane.invertSelection() }
     func toggleViewMode() { activePane.toggleViewMode() }

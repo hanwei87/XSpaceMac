@@ -10,6 +10,8 @@ final class PaneTab {
     var sortKey: PaneSortKey
     var sortAscending: Bool
     var searchText: String = ""
+    var virtualTitle: String?
+    var virtualIcon: NSImage?
 
     init(url: URL, viewMode: PaneViewMode, sortKey: PaneSortKey, sortAscending: Bool = true) {
         self.url = url
@@ -21,11 +23,8 @@ final class PaneTab {
     }
 
     var title: String {
-        let name = url.lastPathComponent
-        if name.isEmpty || url.path == "/" {
-            return FileManager.default.displayName(atPath: "/")
-        }
-        return name
+        if let virtualTitle, !virtualTitle.isEmpty { return virtualTitle }
+        return QuickAccessItem.localizedDisplayName(for: url)
     }
 }
 
@@ -73,12 +72,7 @@ private final class PaneTabItemView: NSView {
         layer?.cornerRadius = 6
         registerForDraggedTypes([.fileURL])
 
-        let folderIcon: NSImage
-        if NASManager.shared.isNetworkPath(tab.url.path) {
-            folderIcon = NSWorkspace.shared.icon(forFileType: NSFileTypeForHFSTypeCode(OSType(kGenericFileServerIcon)))
-        } else {
-            folderIcon = NSWorkspace.shared.icon(forFile: tab.url.path)
-        }
+        let folderIcon: NSImage = tab.virtualIcon ?? IconCache.chromeDirectoryIcon(for: tab.url)
         folderIcon.size = NSSize(width: 14, height: 14)
         iconView.image = folderIcon
         iconView.imageScaling = .scaleProportionallyDown

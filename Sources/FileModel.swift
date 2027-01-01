@@ -58,7 +58,9 @@ struct FileItem: Identifiable, Hashable {
     let size: Int64
     let modified: Date?
     let kind: String
-    let icon: NSImage
+    var icon: NSImage
+    /// 访达原生颜色标签（与 Finder 互通）
+    var tags: [FinderTagItem]
     /// 图片文件的真实缩略图（JPEG / PNG 等）；非图片文件为 nil。
     /// 只在命中缓存时给出，未命中的由界面按可见范围异步生成后回填，
     /// 避免进入大图目录时同步解码几百张图把整个列表卡住。
@@ -83,7 +85,11 @@ struct FileItem: Identifiable, Hashable {
         // 对普通文件隐藏扩展名（文件夹和 .app 应用程序包不受影响）。
         let hidesExtension = isAppBundle
             || (!isDir.boolValue && AppSettings.hideKnownExtensions && !ext.isEmpty)
-        self.displayName = hidesExtension ? (self.name as NSString).deletingPathExtension : self.name
+        if isAppBundle || isDir.boolValue {
+            self.displayName = QuickAccessItem.localizedDisplayName(for: url)
+        } else {
+            self.displayName = hidesExtension ? (self.name as NSString).deletingPathExtension : self.name
+        }
         self.isDirectory = isDir.boolValue && !isAppBundle
 
         var sizeValue: Int64 = 0
@@ -119,7 +125,14 @@ struct FileItem: Identifiable, Hashable {
                 self.kind = FileKindResolver.fallbackDescription(for: url.pathExtension)
             }
         }
-        self.icon = IconCache.icon(for: url, isDirectory: self.isDirectory)
+        let loadedTags = NASManager.shared.isNetworkPath(url.path) ? [] : FinderTags.readTags(for: url)
+        self.tags = loadedTags
+        let baseIcon = IconCache.icon(for: url, isDirectory: self.isDirectory)
+        if self.isDirectory, let primary = FinderTags.primaryColor(for: loadedTags) {
+            self.icon = FinderTags.tintedFolderIcon(base: baseIcon, color: primary)
+        } else {
+            self.icon = baseIcon
+        }
         // 命中缓存才给缩略图，未命中留空由界面异步补齐
         self.isImage = IconCache.isImageFile(url)
         self.thumbnail = self.isImage ? IconCache.cachedThumbnail(for: url, modified: modifiedDate) : nil
@@ -132,9 +145,12 @@ enum IconCache {
     // 三个窗格会在后台队列并发创建 FileItem；NSCache 本身线程安全，
     // 普通 Swift Dictionary 并发写会导致 _NativeDictionary.setValue 崩溃。
     private static let extensionIcons = NSCache<NSString, NSImage>()
-    private static let appIcons = NSCache<NSString, NSImage>()
-    /// 每个 .ico 文件的内容不同，按文件路径缓存其真实图标
-    private static let fileIconCache = NSCache<NSString, NSImage>()
+    /// 按路径缓存访达原生图标，避免重复查询文件系统图标
+    private static let fileIconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 2000
+        return cache
+    }()
     private static let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         // 320pt 缩略图按 2x 绘制约 1.6MB/张，限制总量避免几百张大图目录吃光内存
@@ -259,6 +275,7 @@ enum IconCache {
     static func clearExtensionIcons() {
         iconLock.lock()
         extensionIcons.removeAllObjects()
+        fileIconCache.removeAllObjects()
         iconLock.unlock()
     }
 
@@ -266,45 +283,86 @@ enum IconCache {
         iconLock.lock()
         defer { iconLock.unlock() }
         let ext = url.pathExtension.lowercased()
-        // .app 是应用程序包，即使底层是目录也要显示真实应用图标
-        if ext == "app" {
-            let key = url.path as NSString
-            if let cached = appIcons.object(forKey: key) { return cached }
-            let image = NSWorkspace.shared.icon(forFile: url.path)
-            appIcons.setObject(image, forKey: key)
+        // 仅当用户在偏好设置中显式自定义了某扩展名图标时才覆盖访达默认图标
+        if !isDirectory, !ext.isEmpty,
+           let customPath = AppSettings.fileIconOverrides[ext],
+           FileManager.default.fileExists(atPath: customPath) {
+            let key = ("custom|" + ext) as NSString
+            if let cached = extensionIcons.object(forKey: key) { return cached }
+            if let image = NSImage(contentsOfFile: customPath) {
+                extensionIcons.setObject(image, forKey: key)
+                return image
+            }
+        }
+        // 网络路径（SMB / NAS）避免对远端文件系统逐个调 icon(forFile:)，使用与访达一致的系统类型图标
+        if NASManager.shared.isNetworkPath(url.path) {
+            if isDirectory { return folderIcon }
+            if ext.isEmpty { return genericIcon }
+            let key = ("ut|" + ext) as NSString
+            if let cached = extensionIcons.object(forKey: key) { return cached }
+            let image = UTType(filenameExtension: ext).map { NSWorkspace.shared.icon(for: $0) } ?? genericIcon
+            extensionIcons.setObject(image, forKey: key)
             return image
         }
-        if isDirectory { return folderIcon }
-        if ext.isEmpty { return genericIcon }
-        // .ico 文件直接显示文件自身包含的图标（列表与图标视图均可见）
-        if ext == "ico" {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate?.timeIntervalSince1970 ?? 0
-            let fileKey = "\(url.path)|\(Int(modified))" as NSString
-            if let cached = fileIconCache.object(forKey: fileKey) { return cached }
-            if let image = NSImage(contentsOf: url) {
-                fileIconCache.setObject(image, forKey: fileKey)
-                return image
-            }
+        // 本地文件与文件夹统一直接读取访达原生图标（自动包含系统文件夹、应用包、替身及统一尺寸规范）
+        if isDirectory, let special = specialDirectoryIcon(for: url) {
+            return special
         }
-        // Windows 光标文件显示其第一帧，而不是系统通用文件图标
-        if ext == "ani" || ext == "cur" {
-            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate?.timeIntervalSince1970 ?? 0
-            let fileKey = "cursor|\(url.path)|\(Int(modified))" as NSString
-            if let cached = fileIconCache.object(forKey: fileKey) { return cached }
-            if let image = WindowsCursorConverter.previewImage(for: url) {
-                fileIconCache.setObject(image, forKey: fileKey)
-                return image
-            }
-        }
-        let key = ext as NSString
-        if let cached = extensionIcons.object(forKey: key) { return cached }
-        let image = FileIconResolver.image(for: ext)
-            ?? UTType(filenameExtension: ext).map { NSWorkspace.shared.icon(for: $0) }
-            ?? genericIcon
-        extensionIcons.setObject(image, forKey: key)
+        let fileKey = "\(url.path)|\(isDirectory ? 1 : 0)" as NSString
+        if let cached = fileIconCache.object(forKey: fileKey) { return cached }
+        let image = NSWorkspace.shared.icon(forFile: url.path)
+        fileIconCache.setObject(image, forKey: fileKey)
         return image
+    }
+
+    /// 渲染带固定着色的 SF Symbol 位图，确保侧边栏、标签页、路径栏与列表图标外观完全一致。
+    static func tintedSymbol(_ name: String, tint: NSColor, pointSize: CGFloat = 13.5, canvas: CGFloat = 16) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+        guard let raw = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg) else { return nil }
+        let size = NSSize(width: canvas, height: canvas)
+        let rendered = NSImage(size: size)
+        rendered.lockFocus()
+        let src = raw.size
+        let scale = min((canvas - 1) / max(1, src.width), (canvas - 1) / max(1, src.height))
+        let drawW = src.width * scale
+        let drawH = src.height * scale
+        raw.draw(in: NSRect(x: (canvas - drawW) / 2, y: (canvas - drawH) / 2, width: drawW, height: drawH))
+        rendered.unlockFocus()
+        rendered.isTemplate = false
+        return rendered
+    }
+
+    /// 废纸篓与 iCloud 云盘在侧边栏、标签页、路径栏和列表中保持统一图标。
+    static func specialDirectoryIcon(for url: URL) -> NSImage? {
+        let norm = AppSettings.bookmarkPath(url.path)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let trashNorm = AppSettings.bookmarkPath(home.appendingPathComponent(".Trash", isDirectory: true).path)
+        if norm == trashNorm {
+            return tintedSymbol("trash", tint: .secondaryLabelColor)
+        }
+        let icloudNorm = AppSettings.bookmarkPath(home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).path)
+        if norm == icloudNorm {
+            return tintedSymbol("icloud", tint: .secondaryLabelColor)
+        }
+        return nil
+    }
+
+    /// 标签页与路径栏共用的目录图标（统一处理废纸篓、iCloud、NAS 与彩色标签文件夹）。
+    static func chromeDirectoryIcon(for url: URL) -> NSImage {
+        if let special = specialDirectoryIcon(for: url) {
+            return special
+        }
+        if NASManager.shared.isNetworkPath(url.path) {
+            return tintedSymbol("externaldrive.connected.to.line.below", tint: .secondaryLabelColor)
+                ?? NSWorkspace.shared.icon(for: .folder)
+        }
+        let base = NSWorkspace.shared.icon(forFile: url.path)
+        if let primary = FinderTags.primaryColor(for: FinderTags.readTags(for: url)) {
+            return FinderTags.tintedFolderIcon(base: base, color: primary)
+        }
+        return base
     }
 }
 

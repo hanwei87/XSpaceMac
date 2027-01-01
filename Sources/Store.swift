@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Carbon.HIToolbox
 
 /// 可录制的快捷键（按键码 + 修饰键），用于截图等功能
 struct KeyShortcut: Codable, Equatable {
@@ -21,6 +22,16 @@ struct KeyShortcut: Codable, Equatable {
     )
 
     /// 当前窗口全选默认 ⌘A
+    static let defaultWindowToggle = KeyShortcut(
+        keyCode: UInt16(kVK_ANSI_E), modifiers: NSEvent.ModifierFlags.command.rawValue, keyTitle: "E"
+    )
+
+    static let defaultRevealClipboard = KeyShortcut(
+        keyCode: UInt16(kVK_ANSI_O),
+        modifiers: NSEvent.ModifierFlags([.option, .command]).rawValue,
+        keyTitle: "O"
+    )
+
     static let defaultSelectAll = KeyShortcut(
         keyCode: 0, // 美式键盘 A
         modifiers: NSEvent.ModifierFlags.command.rawValue,
@@ -28,6 +39,15 @@ struct KeyShortcut: Codable, Equatable {
     )
 
     var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
+
+    var carbonModifiers: UInt32 {
+        var value: UInt32 = 0
+        if flags.contains(.command) { value |= UInt32(cmdKey) }
+        if flags.contains(.shift) { value |= UInt32(shiftKey) }
+        if flags.contains(.option) { value |= UInt32(optionKey) }
+        if flags.contains(.control) { value |= UInt32(controlKey) }
+        return value
+    }
 
     /// 菜单里可用的 keyEquivalent（单字符按键；功能键交给键盘监听处理）
     var menuKey: String { keyTitle.count == 1 ? keyTitle.lowercased() : "" }
@@ -54,7 +74,65 @@ struct QuickAccessItem: Codable, Equatable {
     var path: String
     var icon: String
 
-    var url: URL { URL(fileURLWithPath: path) }
+    var isDirectory: Bool? = nil
+
+    var url: URL { URL(fileURLWithPath: path, isDirectory: isDirectory ?? true) }
+    var displayTitle: String {
+        let last = url.lastPathComponent
+        if title.isEmpty || title == last {
+            return Self.localizedDisplayName(for: url)
+        }
+        return L(title)
+    }
+
+    /// 统一的本地化显示名称（与访达及路径栏保持完全一致：废纸篓、下载、桌面、应用程序、本地化 .app 等）。
+    static func localizedDisplayName(for url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        if path == "/" {
+            let rootName = FileManager.default.displayName(atPath: "/")
+            return rootName.isEmpty ? "/" : rootName
+        }
+        if let systemName = localizedSystemFolderName(for: path) {
+            return systemName
+        }
+        if !NASManager.shared.isNetworkPath(path) {
+            let localized = FileManager.default.displayName(atPath: path)
+            if !localized.isEmpty { return localized }
+        }
+        let last = url.lastPathComponent
+        return last.isEmpty ? path : last
+    }
+
+    private static let localizedSystemFolders: [String: String] = {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        func dir(_ kind: FileManager.SearchPathDirectory, _ fallback: String) -> String {
+            AppSettings.bookmarkPath(fm.urls(for: kind, in: .userDomainMask).first?.path
+                                     ?? home.appendingPathComponent(fallback).path)
+        }
+        return [
+            AppSettings.bookmarkPath("/Applications"): "应用程序",
+            AppSettings.bookmarkPath("/System/Applications"): "应用程序",
+            dir(.desktopDirectory, "Desktop"): "桌面",
+            dir(.downloadsDirectory, "Downloads"): "下载",
+            dir(.documentDirectory, "Documents"): "文稿",
+            dir(.moviesDirectory, "Movies"): "影片",
+            dir(.musicDirectory, "Music"): "音乐",
+            dir(.picturesDirectory, "Pictures"): "图片",
+            AppSettings.bookmarkPath(home.appendingPathComponent(".Trash", isDirectory: true).path): "废纸篓",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Public", isDirectory: true).path): "公共",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Library", isDirectory: true).path): "资源库",
+            AppSettings.bookmarkPath(home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).path): "iCloud 云盘",
+            AppSettings.bookmarkPath("/Users"): "用户",
+            AppSettings.bookmarkPath("/Library"): "资源库",
+            AppSettings.bookmarkPath("/System"): "系统"
+        ]
+    }()
+
+    private static func localizedSystemFolderName(for path: String) -> String? {
+        guard let zh = localizedSystemFolders[AppSettings.bookmarkPath(path)] else { return nil }
+        return L(zh)
+    }
 }
 
 /// 侧边栏容量条文字显示的内容：剩余可用空间或已使用空间
@@ -133,6 +211,7 @@ enum ContextMenuItemID: String, CaseIterable {
     case revealInFinder
     /// 7-Zip 子菜单（压缩包显示解压组，其余显示压缩组）
     case sevenZip
+    case versionControl
 
     var title: String {
         switch self {
@@ -158,6 +237,7 @@ enum ContextMenuItemID: String, CaseIterable {
         case .refresh: return L("刷新")
         case .sort: return L("排序方式")
         case .sevenZip: return "7-Zip"
+        case .versionControl: return L("版本控制")
         }
     }
 
@@ -278,6 +358,8 @@ enum AppSettings {
     private static let defaultPathsKey = "qspacelite.defaultPaths"
     private static let bookmarksKey = "qspacelite.bookmarks"
     private static let quickAccessKey = "qspacelite.quickAccess"
+    private static let finderFavoritesImportedKey = "xspace.finderFavoritesImported"
+    private static let bookmarksUnifiedKey = "xspace.bookmarksUnified"
     private static let legacyCustomPathsKey = "qspacelite.customPaths"   // 旧版只存自定义路径，仅用于迁移
     private static let hiddenKey = "qspacelite.showHiddenFiles"
     private static let hideKnownExtensionsKey = "qspacelite.hideKnownExtensions"
@@ -293,6 +375,9 @@ enum AppSettings {
     private static let fileSpacingKey = "qspacelite.fileSpacing"
     private static let iconResizeModifierKey = "qspacelite.iconResizeModifier"
     private static let screenshotShortcutKey = "qspacelite.screenshotShortcut"
+    private static let windowShortcutKey = "xspace.windowToggleShortcut"
+    private static let revealClipboardShortcutKey = "xspace.revealClipboardShortcut"
+    private static let terminalApplicationPathKey = "xspace.terminalApplicationPath"
     private static let undoShortcutKey = "qspacelite.undoShortcut"
     private static let selectAllShortcutKey = "qspacelite.selectAllShortcut"
     private static let undoLimitKey = "qspacelite.undoLimit"
@@ -310,6 +395,8 @@ enum AppSettings {
     private static let contextMenuMigratedSevenZipKey = "qspacelite.contextMenuMigratedSevenZip"
     private static let contextMenuMigratedSortKey = "qspacelite.contextMenuMigratedSort"
     private static let contextMenuMigratedNewFileKey = "qspacelite.contextMenuMigratedNewFile"
+    private static let contextMenuMigratedVCSKey = "xspace.contextMenuMigratedVersionControl"
+    private static let contextMenuMigratedCopyPathKey = "xspace.contextMenuMigratedCopyPath"
     private static let sevenZipFormatKey = "qspacelite.sevenZipFormat"
     private static let sevenZipLevelKey = "qspacelite.sevenZipLevel"
     private static let mousecapeThemePathKey = "qspacelite.mousecapeThemePath"
@@ -411,65 +498,139 @@ enum AppSettings {
         defaults.set(saved, forKey: paneKey)
     }
 
-    static var bookmarks: [URL] {
-        get {
-            (defaults.stringArray(forKey: bookmarksKey) ?? []).map { URL(fileURLWithPath: $0) }.filter {
-                FileManager.default.fileExists(atPath: $0.path)
-            }
-        }
-        set { defaults.set(newValue.map(\.path), forKey: bookmarksKey) }
+    // MARK: - 书签
+
+    static var defaultQuickAccessItems: [QuickAccessItem] {
+        FinderFavorites.lastRead.map(uniqueBookmarks) ?? builtInQuickAccessItems
     }
 
-    // MARK: - 快速访问
-
-    /// 内置默认的「快速访问」条目
-    static var defaultQuickAccessItems: [QuickAccessItem] {
+    private static var builtInQuickAccessItems: [QuickAccessItem] {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
         func dir(_ kind: FileManager.SearchPathDirectory, _ fallback: String) -> String {
             fm.urls(for: kind, in: .userDomainMask).first?.path ?? home.appendingPathComponent(fallback).path
         }
         return [
-            QuickAccessItem(title: L("个人"), path: home.path, icon: "house"),
-            QuickAccessItem(title: L("桌面"), path: dir(.desktopDirectory, "Desktop"), icon: "rectangle.on.rectangle"),
-            QuickAccessItem(title: L("文稿"), path: dir(.documentDirectory, "Documents"), icon: "doc.text.fill"),
-            QuickAccessItem(title: L("下载"), path: dir(.downloadsDirectory, "Downloads"), icon: "arrow.down.circle"),
-            QuickAccessItem(title: L("图片"), path: dir(.picturesDirectory, "Pictures"), icon: "photo"),
-            QuickAccessItem(title: L("应用程序"), path: "/Applications", icon: "app.dashed")
+            QuickAccessItem(title: "桌面", path: dir(.desktopDirectory, "Desktop"), icon: "rectangle.on.rectangle"),
+            QuickAccessItem(title: "下载", path: dir(.downloadsDirectory, "Downloads"), icon: "arrow.down.circle"),
+            QuickAccessItem(title: "文稿", path: dir(.documentDirectory, "Documents"), icon: "doc.text.fill"),
+            QuickAccessItem(title: "影片", path: dir(.moviesDirectory, "Movies"), icon: "folder"),
+            QuickAccessItem(title: "音乐", path: dir(.musicDirectory, "Music"), icon: "folder"),
+            QuickAccessItem(title: "图片", path: dir(.picturesDirectory, "Pictures"), icon: "photo"),
+            QuickAccessItem(title: "个人", path: home.path, icon: "house"),
+            QuickAccessItem(title: "应用程序", path: "/Applications", icon: "app.dashed"),
+            QuickAccessItem(title: "废纸篓", path: home.appendingPathComponent(".Trash", isDirectory: true).path, icon: "trash")
         ]
     }
 
-    /// 侧边栏「快速访问」的完整列表（顺序即显示顺序）
+    static func bookmarkPath(_ path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.path.precomposedStringWithCanonicalMapping
+    }
+
+    /// 侧边栏、菜单栏和设置共用同一份有序列表。
     static var quickAccessItems: [QuickAccessItem] {
         get {
-            if let data = defaults.data(forKey: quickAccessKey),
-               let items = try? JSONDecoder().decode([QuickAccessItem].self, from: data) {
-                return items
+            let saved = defaults.data(forKey: quickAccessKey).flatMap {
+                try? JSONDecoder().decode([QuickAccessItem].self, from: $0)
             }
-            // 首次运行：默认项 + 把旧版“自定义路径”迁移进列表
-            var items = defaultQuickAccessItems
-            for raw in defaults.stringArray(forKey: legacyCustomPathsKey) ?? [] {
-                let url = URL(fileURLWithPath: raw).standardizedFileURL
-                guard !items.contains(where: { $0.path == url.path }) else { continue }
-                var isDirectory: ObjCBool = false
-                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
-                      isDirectory.boolValue else { continue }
-                items.append(QuickAccessItem(title: url.lastPathComponent, path: url.path, icon: "folder"))
+            if defaults.bool(forKey: bookmarksUnifiedKey) { return saved ?? defaultQuickAccessItems }
+
+            var items = saved ?? builtInQuickAccessItems
+            if saved != nil {
+                // 旧设置未列出影片、音乐和废纸篓，但侧边栏曾固定显示这些目录。
+                items.append(contentsOf: builtInQuickAccessItems.filter { ["影片", "音乐", "废纸篓"].contains($0.title) })
             }
-            return items
+            let customPaths = saved == nil ? defaults.stringArray(forKey: legacyCustomPathsKey) ?? [] : []
+            let legacyBookmarks = defaults.stringArray(forKey: bookmarksKey) ?? []
+            for path in customPaths + legacyBookmarks where path.hasPrefix("/") {
+                let url = URL(fileURLWithPath: path, isDirectory: true)
+                items.append(QuickAccessItem(title: url.lastPathComponent, path: path, icon: "folder"))
+            }
+            let merged = uniqueBookmarks(items)
+            if let data = try? JSONEncoder().encode(merged) {
+                defaults.set(data, forKey: quickAccessKey)
+                defaults.set(true, forKey: bookmarksUnifiedKey)
+            }
+            return merged
         }
         set {
-            if let data = try? JSONEncoder().encode(newValue) {
-                defaults.set(data, forKey: quickAccessKey)
-            }
-            NotificationCenter.default.post(name: .xspaceCustomPathsChanged, object: nil)
+            guard let data = try? JSONEncoder().encode(uniqueBookmarks(newValue)) else { return }
+            defaults.set(data, forKey: quickAccessKey)
+            defaults.set(true, forKey: bookmarksUnifiedKey)
+            NotificationCenter.default.post(name: .xspaceBookmarksChanged, object: nil)
         }
     }
 
-    static func removeQuickAccess(path: String) {
+    static func importFinderFavoritesOnFirstRead(_ favorites: [QuickAccessItem]) {
+        guard !defaults.bool(forKey: finderFavoritesImportedKey) else { return }
+        let existing = quickAccessItems
+        let previousDefault = builtInQuickAccessItems.map { bookmarkPath($0.path) }
+        let unchanged = existing.map { bookmarkPath($0.path) } == previousDefault
+        defaults.set(true, forKey: finderFavoritesImportedKey)
+        quickAccessItems = unchanged ? favorites : existing + favorites
+    }
+
+    static func mergeFinderFavorites(_ favorites: [QuickAccessItem]) {
+        quickAccessItems += favorites
+    }
+
+    private static func uniqueBookmarks(_ items: [QuickAccessItem]) -> [QuickAccessItem] {
+        var paths = Set<String>()
+        return items.filter { $0.path.hasPrefix("/") && paths.insert(bookmarkPath($0.path)).inserted }
+    }
+
+    static func addBookmark(_ url: URL) {
         var items = quickAccessItems
-        items.removeAll { $0.path == path }
+        let path = bookmarkPath(url.path)
+        guard !items.contains(where: { bookmarkPath($0.path) == path }) else { return }
+        items.append(QuickAccessItem(title: url.lastPathComponent, path: url.path, icon: "folder"))
         quickAccessItems = items
+    }
+
+    static func removeQuickAccess(path: String) {
+        let key = bookmarkPath(path)
+        quickAccessItems = quickAccessItems.filter { bookmarkPath($0.path) != key }
+    }
+
+    static var terminalApplicationURL: URL? {
+        get { defaults.string(forKey: terminalApplicationPathKey).map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        set { defaults.set(newValue?.path, forKey: terminalApplicationPathKey) }
+    }
+
+    static var windowShortcut: KeyShortcut? {
+        get {
+            if defaults.object(forKey: windowShortcutKey) as? Bool == false { return nil }
+            if let data = defaults.data(forKey: windowShortcutKey),
+               let shortcut = try? JSONDecoder().decode(KeyShortcut.self, from: data) {
+                return shortcut
+            }
+            return .defaultWindowToggle
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: windowShortcutKey)
+            } else {
+                defaults.set(false, forKey: windowShortcutKey)
+            }
+        }
+    }
+
+    static var revealClipboardShortcut: KeyShortcut? {
+        get {
+            if defaults.object(forKey: revealClipboardShortcutKey) as? Bool == false { return nil }
+            if let data = defaults.data(forKey: revealClipboardShortcutKey),
+               let shortcut = try? JSONDecoder().decode(KeyShortcut.self, from: data) {
+                return shortcut
+            }
+            return .defaultRevealClipboard
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: revealClipboardShortcutKey)
+            } else {
+                defaults.set(false, forKey: revealClipboardShortcutKey)
+            }
+        }
     }
 
     /// 已配置的 NAS 挂载点（不含密码，密码在 Keychain）
@@ -810,12 +971,12 @@ enum AppSettings {
     /// 重命名 / 剪切 / 复制 / 粘贴到此处 / 分割线 /
     /// 移到废纸篓 / 直接删除 / 在终端打开 / 7-Zip / 分割线 /
     /// 新建文件夹 / 显示简介 / 刷新 / 排序
-    /// 未包含「在新窗格中打开 / 计算哈希值 / 拷贝路径 / 在访达中显示」。
+    /// 未包含「在新窗格中打开 / 计算哈希值 / 在访达中显示」。
     /// 注意：分隔符只关心位置，rawValue 沿用旧值以兼容用户已保存的设置。
     static var defaultContextMenuItems: [ContextMenuItemID] {
         [.open, .openAlways, .openInNewWindow, .separatorAfterOpen,
-         .rename, .cut, .copy, .paste, .separatorAfterHash,
-         .trash, .deletePermanently, .openInTerminal, .sevenZip, .separatorAfterRename,
+         .rename, .cut, .copy, .copyPath, .paste, .separatorAfterHash,
+         .trash, .deletePermanently, .openInTerminal, .sevenZip, .versionControl, .separatorAfterRename,
          .newFolder, .newFile, .showInfo, .refresh, .sort]
     }
 
@@ -864,9 +1025,29 @@ enum AppSettings {
                 }
                 defaults.set(true, forKey: contextMenuMigratedNewFileKey)
             }
+            if !defaults.bool(forKey: contextMenuMigratedCopyPathKey) {
+                if !items.contains(.copyPath) {
+                    let index = items.firstIndex(of: .copy).map { $0 + 1 } ?? items.count
+                    items.insert(.copyPath, at: index)
+                    defaults.set(items.map(\.rawValue), forKey: contextMenuItemsKey)
+                }
+                defaults.set(true, forKey: contextMenuMigratedCopyPathKey)
+            }
+            if !defaults.bool(forKey: contextMenuMigratedVCSKey) {
+                if !items.contains(.versionControl) {
+                    let anchor = items.firstIndex(of: .sevenZip).map { $0 + 1 } ?? items.count
+                    items.insert(.versionControl, at: anchor)
+                    defaults.set(items.map(\.rawValue), forKey: contextMenuItemsKey)
+                }
+                defaults.set(true, forKey: contextMenuMigratedVCSKey)
+            }
             return items
         }
-        set { defaults.set(newValue.map(\.rawValue), forKey: contextMenuItemsKey) }
+        set {
+            defaults.set(newValue.map(\.rawValue), forKey: contextMenuItemsKey)
+            defaults.set(true, forKey: contextMenuMigratedCopyPathKey)
+            defaults.set(true, forKey: contextMenuMigratedVCSKey)
+        }
     }
 
     static func resetContextMenuItems() {
@@ -1018,6 +1199,160 @@ enum AppSettings {
             }
         }
     }
+
+    // MARK: - 访达风格设置（开启新窗口目录 / 颜色标签 / 边栏显示 / 高级）
+
+    private static let newWindowTargetKey = "xspace.newWindowTarget"
+    private static let newWindowCustomPathKey = "xspace.newWindowCustomPath"
+    private static let finderTagsKey = "xspace.finderTags"
+    private static let sidebarVisibilityKey = "xspace.sidebarVisibility"
+    private static let collapsedSidebarSectionsKey = "xspace.collapsedSidebarSections"
+    private static let warnExtensionKey = "xspace.warnBeforeChangingExtension"
+    private static let warnTrashKey = "xspace.warnBeforeEmptyingTrash"
+    private static let keepFoldersOnTopKey = "xspace.keepFoldersOnTop"
+    private static let defaultSearchScopeKey = "xspace.defaultSearchScope"
+
+    static var newWindowTarget: NewWindowTarget {
+        get { NewWindowTarget(rawValue: defaults.string(forKey: newWindowTargetKey) ?? "") ?? .lastSession }
+        set { defaults.set(newValue.rawValue, forKey: newWindowTargetKey) }
+    }
+
+    static var newWindowCustomPath: String {
+        get { defaults.string(forKey: newWindowCustomPathKey) ?? "" }
+        set { defaults.set(newValue, forKey: newWindowCustomPathKey) }
+    }
+
+    /// 返回新窗口默认打开的文件夹；为 `.lastSession` 时返回 nil（沿用上次会话）。
+    static func resolvedNewWindowURL() -> URL? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        func existingDir(_ path: String) -> URL {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            return home
+        }
+        switch newWindowTarget {
+        case .lastSession: return nil
+        case .desktop: return existingDir(home.appendingPathComponent("Desktop").path)
+        case .downloads: return existingDir(home.appendingPathComponent("Downloads").path)
+        case .documents: return existingDir(home.appendingPathComponent("Documents").path)
+        case .home: return home
+        case .applications: return existingDir("/Applications")
+        case .iCloud:
+            let icloud = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs").path
+            return existingDir(icloud)
+        case .custom:
+            let path = newWindowCustomPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? home : existingDir(path)
+        }
+    }
+
+    static var finderTags: [FinderTagItem] {
+        get {
+            guard let data = defaults.data(forKey: finderTagsKey),
+                  let items = try? JSONDecoder().decode([FinderTagItem].self, from: data),
+                  !items.isEmpty else {
+                return FinderTagItem.defaultTags
+            }
+            return items
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: finderTagsKey)
+            }
+            NotificationCenter.default.post(name: .xspaceFinderTagsChanged, object: nil)
+        }
+    }
+
+    static var sidebarVisibility: SidebarVisibility {
+        get {
+            guard let data = defaults.data(forKey: sidebarVisibilityKey),
+                  let value = try? JSONDecoder().decode(SidebarVisibility.self, from: data) else {
+                return SidebarVisibility()
+            }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: sidebarVisibilityKey)
+            }
+            NotificationCenter.default.post(name: .xspaceSidebarConfigChanged, object: nil)
+        }
+    }
+
+    static var collapsedSidebarSections: Set<String> {
+        get { Set(defaults.stringArray(forKey: collapsedSidebarSectionsKey) ?? []) }
+        set { defaults.set(Array(newValue), forKey: collapsedSidebarSectionsKey) }
+    }
+
+    static var warnBeforeChangingExtension: Bool {
+        get { defaults.object(forKey: warnExtensionKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: warnExtensionKey) }
+    }
+
+    static var warnBeforeEmptyingTrash: Bool {
+        get { defaults.object(forKey: warnTrashKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: warnTrashKey) }
+    }
+
+    static var keepFoldersOnTop: Bool {
+        get { defaults.object(forKey: keepFoldersOnTopKey) as? Bool ?? true }
+        set {
+            defaults.set(newValue, forKey: keepFoldersOnTopKey)
+            NotificationCenter.default.post(name: .xspaceAdvancedSettingsChanged, object: nil)
+        }
+    }
+
+    static var defaultSearchScope: SearchScope {
+        get { SearchScope(rawValue: defaults.string(forKey: defaultSearchScopeKey) ?? "") ?? .currentFolder }
+        set { defaults.set(newValue.rawValue, forKey: defaultSearchScopeKey) }
+    }
+}
+
+enum NewWindowTarget: String, CaseIterable {
+    case lastSession
+    case desktop
+    case downloads
+    case documents
+    case home
+    case applications
+    case iCloud
+    case custom
+
+    var title: String {
+        switch self {
+        case .lastSession: return L("恢复上次会话")
+        case .desktop: return L("桌面")
+        case .downloads: return L("下载")
+        case .documents: return L("文稿")
+        case .home: return FileManager.default.homeDirectoryForCurrentUser.lastPathComponent
+        case .applications: return L("应用程序")
+        case .iCloud: return L("iCloud 云盘")
+        case .custom:
+            let path = AppSettings.newWindowCustomPath
+            if path.isEmpty { return L("其他…") }
+            return L("其他：") + QuickAccessItem.localizedDisplayName(for: URL(fileURLWithPath: path))
+        }
+    }
+}
+
+struct SidebarVisibility: Codable, Equatable {
+    var showRecents: Bool = true
+    var showFavorites: Bool = true
+    var showICloud: Bool = true
+    var showHome: Bool = true
+    var showLocalDisks: Bool = true
+    var showExternalDisks: Bool = true
+    var showServers: Bool = true
+    var showTrash: Bool = true
+    var showTags: Bool = true
+}
+
+enum SearchScope: String {
+    case currentFolder
+    case thisMac
 }
 
 private extension Array {
@@ -1029,6 +1364,7 @@ private extension Array {
 extension Notification.Name {
     static let xspaceAppearanceChanged = Notification.Name("xspace.appearanceChanged")
     static let xspaceCustomPathsChanged = Notification.Name("xspace.customPathsChanged")
+    static let xspaceBookmarksChanged = Notification.Name("xspace.bookmarksChanged")
     static let xspaceSidebarCapacityModeChanged = Notification.Name("xspace.sidebarCapacityModeChanged")
     static let xspaceShortcutChanged = Notification.Name("xspace.shortcutChanged")
     static let xspaceScreenshotSaved = Notification.Name("xspace.screenshotSaved")
@@ -1042,4 +1378,7 @@ extension Notification.Name {
     static let xspaceWorkspacesChanged = Notification.Name("xspace.workspacesChanged")
     static let xspaceAppearanceModeChanged = Notification.Name("xspace.appearanceModeChanged")
     static let xspaceOpenNASRequested = Notification.Name("xspace.openNASRequested")
+    static let xspaceFinderTagsChanged = Notification.Name("xspace.finderTagsChanged")
+    static let xspaceSidebarConfigChanged = Notification.Name("xspace.sidebarConfigChanged")
+    static let xspaceAdvancedSettingsChanged = Notification.Name("xspace.advancedSettingsChanged")
 }

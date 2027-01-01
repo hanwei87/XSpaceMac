@@ -80,9 +80,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5.7</string>
+	<string>1.5.25</string>
 	<key>CFBundleVersion</key>
-	<string>1.5.7</string>
+	<string>1.5.25</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
 	<key>LSMultipleInstancesProhibited</key>
@@ -93,5 +93,26 @@
 	<string>用于发现并连接局域网内的 SMB / NAS 网络共享文件夹。</string>
 	<key>NSHumanReadableDescription</key>
 	<string>三窗格 macOS 文件管理器，内置 7-Zip 归档浏览与压缩/解压</string>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>在 XSpaceMac 中显示</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>revealInXSpaceService</string>
+			<key>NSPortName</key>
+			<string>XSpaceMac</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.file-url</string>
+				<string>public.utf8-plain-text</string>
+			</array>
+			<key>NSRequiredContext</key>
+			<dict/>
+		</dict>
+	</array>
 </dict>
 </plist>

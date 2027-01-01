@@ -414,6 +414,53 @@ private final class IconTileView: NSView {
 
 /// 列表单元格同理：点击时直接把事件交给 NSTableView 选中行。
 private final class FileTableCellView: NSTableCellView {
+    let versionBadge = FileVersionBadgeView(frame: .zero)
+    let tagDots = FileTagDotsView(frame: .zero)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        versionBadge.diameter = 12
+        tagDots.dotDiameter = 11
+        addSubview(versionBadge)
+        addSubview(tagDots)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        layoutContent()
+    }
+
+    func layoutContent() {
+        let iconSide: CGFloat = 18
+        if let imageView {
+            imageView.frame = NSRect(x: 4, y: floor((bounds.height - iconSide) / 2),
+                                     width: iconSide, height: iconSide)
+        }
+        let iconInset: CGFloat = imageView?.image == nil ? 6 : 26
+        var left = iconInset
+        let badgeSize = versionBadge.badgeSize
+        versionBadge.frame = NSRect(x: iconInset, y: floor(max(0, (bounds.height - badgeSize.height) / 2)),
+                                    width: badgeSize.width, height: badgeSize.height)
+        if badgeSize.width > 0 { left += badgeSize.width + 4 }
+
+        let dotsSize = tagDots.dotsSize
+        let rightPad: CGFloat = 8
+        let rightReserve: CGFloat = dotsSize.width > 0 ? dotsSize.width + rightPad + 8 : 4
+        let maxTextW = max(20, bounds.width - left - rightReserve)
+        textField?.frame = NSRect(x: left, y: 3, width: maxTextW, height: max(18, bounds.height - 6))
+
+        if dotsSize.width > 0 {
+            // 参考访达列表视图：标签圆点始终贴齐名称列最右端，随列宽拖拽实时跟随
+            let dotsX = max(left + 4, bounds.width - dotsSize.width - rightPad)
+            tagDots.frame = NSRect(x: dotsX, y: floor(max(0, (bounds.height - dotsSize.height) / 2)),
+                                   width: dotsSize.width, height: dotsSize.height)
+        } else {
+            tagDots.frame = .zero
+        }
+    }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func shouldDelayWindowOrdering(for event: NSEvent) -> Bool {
@@ -636,6 +683,8 @@ final class IconCollectionViewItem: NSCollectionViewItem {
     private let selectionBackgroundView = IconPassthroughView()
     private let iconImageView = IconPassthroughImageView()
     private let nameLabel = IconPassthroughTextField(labelWithString: "")
+    private let versionBadge = FileVersionBadgeView(frame: .zero)
+    private let tagDots = FileTagDotsView(frame: .zero)
     private var paneIndex: Int = 0
     /// 当前文件名 / 图标大小 / 字号：布局时据此重新计算行数与各子视图坐标
     private var currentName: String = ""
@@ -648,7 +697,10 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         selectionBackgroundView.wantsLayer = true
         selectionBackgroundView.layer?.cornerRadius = 6
 
+        versionBadge.diameter = 14
+        tagDots.dotDiameter = 10
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
+        iconImageView.imageAlignment = .alignCenter
         nameLabel.font = NSFont.systemFont(ofSize: AppSettings.iconTextSize(for: paneIndex))
         nameLabel.alignment = .center
         // 短名字只占一行，长名字最多四行，按字符折行
@@ -664,7 +716,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
 
         // 子视图一律手摆坐标：文件名标签的宽度必须和测量折行时用的宽度完全一致，
         // 交给 Auto Layout 时标签实际宽度会比约束值宽出几 pt，量出来的行数就少一行。
-        for subview in [selectionBackgroundView, iconImageView, nameLabel] as [NSView] {
+        for subview in [selectionBackgroundView, iconImageView, nameLabel, versionBadge, tagDots] as [NSView] {
             subview.translatesAutoresizingMaskIntoConstraints = true
             tileView.addSubview(subview)
         }
@@ -702,7 +754,25 @@ final class IconCollectionViewItem: NSCollectionViewItem {
                                 y: iconFrame.minY - Self.iconLabelGap - labelHeight,
                                 width: labelWidth, height: labelHeight)
         if iconImageView.frame != iconFrame { iconImageView.frame = iconFrame }
+        versionBadge.diameter = max(12, min(16, (icon * 0.24).rounded()))
+        let badgeSize = versionBadge.badgeSize
+        let badgeWidth = min(bounds.width, badgeSize.width)
+        let badgeX = min(bounds.width - badgeWidth, iconFrame.minX + 1)
+        versionBadge.frame = NSRect(x: max(0, badgeX), y: max(0, iconFrame.minY + 1),
+                                    width: badgeWidth, height: badgeSize.height)
         if nameLabel.frame != labelFrame { nameLabel.frame = labelFrame }
+        let dotsSize = tagDots.dotsSize
+        if dotsSize.width > 0 {
+            let textW = min(labelWidth, ceil((currentName as NSString).size(withAttributes: [.font: font]).width))
+            let desiredX = labelFrame.midX + textW / 2 + 6
+            let dotsX = min(bounds.width - dotsSize.width - 2, desiredX)
+            let dotsY = lines == 1
+                ? floor(labelFrame.midY - dotsSize.height / 2)
+                : floor(labelFrame.maxY - iconNameVerticalPadding / 2 - lineHeight / 2 - dotsSize.height / 2)
+            tagDots.frame = NSRect(x: max(2, dotsX), y: max(0, dotsY), width: dotsSize.width, height: dotsSize.height)
+        } else {
+            tagDots.frame = .zero
+        }
         // 灰底只包住图标与文件名，左右各留 1pt：相邻格子的间距 + 2pt 就是两个灰底之间的距离
         let backgroundFrame = NSRect(x: 1, y: labelFrame.minY - 2,
                                      width: max(0, bounds.width - 2),
@@ -737,6 +807,7 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         let font = NSFont.systemFont(ofSize: textSize)
         nameLabel.font = font
         iconImageView.image = item.thumbnail ?? item.icon
+        tagDots.tags = item.tags
         nameLabel.stringValue = item.displayName
         // 行数不在这里定：格子宽度可能还会变（列数重排），统一在布局时按实际宽度重算
         currentName = item.displayName
@@ -744,6 +815,13 @@ final class IconCollectionViewItem: NSCollectionViewItem {
         currentFontSize = textSize
         view.needsLayout = true
         updateHighlight()
+    }
+
+    func applyVersionBadges(_ badges: [FileVersionBadge]) {
+        guard versionBadge.badges != badges else { return }
+        versionBadge.badges = badges
+        tileView.toolTip = versionBadge.toolTip
+        view.needsLayout = true
     }
 
     /// 缩略图异步生成完成后只替换这一格图片，不整体 reload，避免闪动与丢失滚动位置
@@ -843,6 +921,17 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     private var items: [FileItem] = []
     private var displayedItems: [FileItem] = []
     private var loadGeneration = 0
+    private var versionBadgeDirectory: URL?
+    private var versionBadges: [String: [FileVersionBadge]] = [:]
+    private enum VirtualMode {
+        case recents
+        case tag(FinderTagItem)
+        case macSearch(String)
+    }
+    private var virtualMode: VirtualMode?
+    private var versionSnapshotID: UUID?
+    private var versionRequestID: UUID?
+    private var versionDirectoryIsNetwork = false
     private var historyStack: [URL]
     private var historyIndex = 0
     private var searchText = ""
@@ -955,6 +1044,12 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             name: .xspaceScreenshotSaved,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(advancedSettingsChanged),
+            name: .xspaceAdvancedSettingsChanged,
+            object: nil
+        )
         startAutoRefresh()
     }
 
@@ -987,7 +1082,6 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let targetURL = currentURL
         // 网络/NAS 路径不做 2 秒高频轮询，彻底避免 NAS 离线时内核 SMB 超时卡死界面
         if NASManager.shared.isNetworkPath(targetURL.path) { return }
-
         isAutoRefreshInFlight = true
         let expectedStamp = lastDirectoryStamp
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -995,9 +1089,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isAutoRefreshInFlight = false
-                guard self.currentURL == targetURL, stamp != expectedStamp else { return }
-                self.lastDirectoryStamp = stamp
-                self.refresh()
+                guard self.currentURL == targetURL else { return }
+                if stamp == expectedStamp {
+                    self.refreshVersionBadges()
+                } else {
+                    self.lastDirectoryStamp = stamp
+                    self.refresh()
+                }
             }
         }
     }
@@ -1416,11 +1514,16 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tableView.needsDisplay = true
     }
 
-    /// 文本域随单元格一起伸缩；左边距由是否显示图标决定，宽度按当前单元格实际宽度计算。
+    /// 文本域与标签圆点随单元格实际列宽自适应，拖拽列宽时由 FileTableCellView.layout() 实时更新。
     private func layoutFileCellText(_ cell: NSTableCellView) {
-        let left: CGFloat = cell.imageView?.image == nil ? 6 : 26
-        let width = max(20, cell.bounds.width - left - 4)
-        cell.textField?.frame = NSRect(x: left, y: 3, width: width, height: max(18, cell.bounds.height - 6))
+        if let fileCell = cell as? FileTableCellView {
+            fileCell.layoutContent()
+            fileCell.needsLayout = true
+            return
+        }
+        let iconInset: CGFloat = cell.imageView?.image == nil ? 6 : 26
+        let width = max(20, cell.bounds.width - iconInset - 4)
+        cell.textField?.frame = NSRect(x: iconInset, y: 3, width: width, height: max(18, cell.bounds.height - 6))
     }
 
     /// 当前窗格实际使用的图标大小（取设置里的值）
@@ -1516,8 +1619,8 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             let indexPath = self.collectionView.indexPathForItem(at: point)
             let onBlank = indexPath == nil
             if let indexPath {
-                if !self.collectionView.selectionIndexes.contains(indexPath.item) {
-                    self.collectionView.selectItems(at: [indexPath], scrollPosition: [])
+                if !self.collectionView.selectionIndexPaths.contains(indexPath) {
+                    self.collectionView.selectionIndexPaths = [indexPath]
                 }
             } else {
                 self.collectionView.deselectAll(nil)
@@ -1756,6 +1859,29 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func loadItems() {
         let token = loadGeneration
+        if let virtualMode {
+            let applyLoaded: ([URL]) -> Void = { [weak self] urls in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let loaded = urls.map { FileItem(url: $0) }
+                    DispatchQueue.main.async {
+                        guard let self, token == self.loadGeneration else { return }
+                        self.items = loaded
+                        self.versionBadges = [:]
+                        self.lastDirectoryStamp = nil
+                        self.applyFilterAndSort()
+                    }
+                }
+            }
+            switch virtualMode {
+            case .recents:
+                FinderTags.queryRecentURLs(completion: applyLoaded)
+            case .tag(let tag):
+                FinderTags.queryTaggedURLs(for: tag, completion: applyLoaded)
+            case .macSearch(let query):
+                FinderTags.queryMacSearch(query: query, completion: applyLoaded)
+            }
+            return
+        }
         let directory = currentURL
         let showHidden = AppSettings.showHiddenFiles
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1767,13 +1893,27 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             )) ?? []
             let loaded = urls.map { FileItem(url: $0) }
             // 在后台线程计算目录时间戳，避免在主线程上触发 stat/listxattr 阻塞 UI
-            let stamp = NASManager.shared.isNetworkPath(directory.path) ? nil : Self.directoryStamp(directory)
+            let isNetwork = NASManager.shared.isNetworkPath(directory.path)
+            let stamp = isNetwork ? nil : Self.directoryStamp(directory)
             DispatchQueue.main.async {
                 guard token == self.loadGeneration else { return }
                 self.items = loaded
+                let cached = FileVersionStatusCache.shared.snapshot(for: directory)
+                if self.versionBadgeDirectory != directory {
+                    self.versionBadgeDirectory = directory
+                    self.versionRequestID = nil
+                    self.versionSnapshotID = nil
+                    self.versionBadges = [:]
+                }
+                if let cached {
+                    self.versionSnapshotID = cached.id
+                    self.versionBadges = cached.badges
+                }
+                self.versionDirectoryIsNetwork = isNetwork
                 // 与本次加载结果对应的目录时间戳，供 2 秒自动刷新比对
                 self.lastDirectoryStamp = stamp
                 self.applyFilterAndSort()
+                self.refreshVersionBadges()
                 if let pending = self.pendingRenameURL,
                    self.displayedItems.contains(where: { $0.url == pending }) {
                     self.pendingRenameURL = nil
@@ -1807,13 +1947,63 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         }
     }
 
+    private func refreshVersionBadges() {
+        guard let directory = versionBadgeDirectory, directory == currentURL else { return }
+        let cache = FileVersionStatusCache.shared
+        applyVersionSnapshot(cache.snapshot(for: directory))
+        guard versionRequestID == nil else { return }
+        let requestID = UUID()
+        let started = cache.refresh(in: directory, children: items.filter(\.isDirectory).map(\.url),
+                                    directoryStamp: lastDirectoryStamp, watchChanges: !versionDirectoryIsNetwork,
+                                    foreground: isActivePane) { [weak self] snapshot in
+            guard let self, self.versionRequestID == requestID else { return }
+            self.versionRequestID = nil
+            guard self.currentURL == directory else { return }
+            self.applyVersionSnapshot(snapshot)
+        }
+        if started { versionRequestID = requestID }
+    }
+
+    private func applyVersionSnapshot(_ snapshot: FileVersionSnapshot?) {
+        guard let snapshot, snapshot.id != versionSnapshotID else { return }
+        versionSnapshotID = snapshot.id
+        guard snapshot.badges != versionBadges else { return }
+        versionBadges = snapshot.badges
+        updateVisibleVersionBadges()
+    }
+
+    private func badges(for item: FileItem) -> [FileVersionBadge] {
+        versionBadges[item.name.precomposedStringWithCanonicalMapping] ?? []
+    }
+
+    private func updateVisibleVersionBadges() {
+        if viewMode == .list {
+            guard let column = tableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "name" }) else { return }
+            let rows = tableView.rows(in: tableView.visibleRect)
+            guard rows.location != NSNotFound else { return }
+            for row in rows.location..<min(NSMaxRange(rows), displayedItems.count) {
+                guard let cell = tableView.view(atColumn: column, row: row, makeIfNecessary: false) as? FileTableCellView else { continue }
+                cell.versionBadge.badges = badges(for: displayedItems[row])
+                cell.toolTip = cell.versionBadge.toolTip
+                layoutFileCellText(cell)
+            }
+        } else {
+            for path in collectionView.indexPathsForVisibleItems() where displayedItems.indices.contains(path.item) {
+                (collectionView.item(at: path) as? IconCollectionViewItem)?.applyVersionBadges(badges(for: displayedItems[path.item]))
+            }
+        }
+    }
+
     private func applyFilterAndSort() {
         var result = items
-        if !searchText.isEmpty {
+        if !searchText.isEmpty, case .macSearch = virtualMode {
+            // macSearch 已经通过 Spotlight 返回结果，无需再按当前目录过滤
+        } else if !searchText.isEmpty {
             result = result.filter { $0.name.localizedCaseInsensitiveContains(searchText) }
         }
+        let foldersOnTop = AppSettings.keepFoldersOnTop
         result.sort { lhs, rhs in
-            if lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
+            if foldersOnTop && lhs.isDirectory != rhs.isDirectory { return lhs.isDirectory }
             switch sortKey {
             case .name:
                 return sortAscending ? NameSort.less(lhs.name, rhs.name) : NameSort.less(rhs.name, lhs.name)
@@ -1886,6 +2076,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc func refresh() {
+        FileVersionStatusCache.shared.invalidate(around: currentURL)
         generationTick()
         loadItems()
     }
@@ -1894,8 +2085,47 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - 导航
 
+    @objc private func advancedSettingsChanged() {
+        applyFilterAndSort()
+    }
+
+    func showRecents() {
+        endPathBarEditing()
+        virtualMode = .recents
+        let title = L("最近使用")
+        let icon = IconCache.tintedSymbol("clock", tint: .controlAccentColor)
+        titleLabel.stringValue = title
+        pathControl.setVirtualDisplay(title: title, icon: icon)
+        searchText = ""
+        searchField.stringValue = ""
+        syncCurrentTabFromPane()
+        reloadTabBar()
+        generationTick()
+        loadItems()
+        updateNavigationButtons()
+        delegate?.paneDidChangeState(self)
+    }
+
+    func showTag(_ tag: FinderTagItem) {
+        endPathBarEditing()
+        virtualMode = .tag(tag)
+        let title = tag.displayName
+        let icon = tag.color.dotImage(diameter: 12)
+        titleLabel.stringValue = L("标签：") + title
+        pathControl.setVirtualDisplay(title: title, icon: icon)
+        searchText = ""
+        searchField.stringValue = ""
+        syncCurrentTabFromPane()
+        reloadTabBar()
+        generationTick()
+        loadItems()
+        updateNavigationButtons()
+        delegate?.paneDidChangeState(self)
+    }
+
     func navigate(to url: URL, addToHistory: Bool = true) {
         endPathBarEditing()
+        virtualMode = nil
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             NSWorkspace.shared.open(url)
@@ -1933,6 +2163,20 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         tab.sortKey = sortKey
         tab.sortAscending = sortAscending
         tab.searchText = searchText
+        switch virtualMode {
+        case .recents:
+            tab.virtualTitle = L("最近使用")
+            tab.virtualIcon = IconCache.tintedSymbol("clock", tint: .controlAccentColor)
+        case .tag(let tag):
+            tab.virtualTitle = tag.displayName
+            tab.virtualIcon = tag.color.dotImage(diameter: 12)
+        case .macSearch(let query):
+            tab.virtualTitle = L("搜索：") + query
+            tab.virtualIcon = IconCache.tintedSymbol("magnifyingglass", tint: .secondaryLabelColor)
+        case nil:
+            tab.virtualTitle = nil
+            tab.virtualIcon = nil
+        }
     }
 
     private func reloadTabBar() {
@@ -2015,8 +2259,14 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         searchText = tab.searchText
         searchField.stringValue = tab.searchText
         searchField.isHidden = tab.searchText.isEmpty
-        pathControl.setDisplayURL(tab.url)
-        titleLabel.stringValue = tab.url.path
+        if let vTitle = tab.virtualTitle {
+            pathControl.setVirtualDisplay(title: vTitle, icon: tab.virtualIcon)
+            titleLabel.stringValue = vTitle
+        } else {
+            virtualMode = nil
+            pathControl.setDisplayURL(tab.url)
+            titleLabel.stringValue = tab.url.path
+        }
         if modeChanged { applyViewMode() }
         reloadTabBar()
         generationTick()
@@ -2238,7 +2488,24 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         activate()
         searchText = sender.stringValue
         syncCurrentTabFromPane()
-        applyFilterAndSort()
+        if AppSettings.defaultSearchScope == .thisMac {
+            let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                if case .macSearch = virtualMode {
+                    virtualMode = nil
+                    generationTick()
+                    loadItems()
+                } else {
+                    applyFilterAndSort()
+                }
+            } else {
+                virtualMode = .macSearch(trimmed)
+                generationTick()
+                loadItems()
+            }
+        } else {
+            applyFilterAndSort()
+        }
     }
 
     @objc private func switchToIconMode() { setViewMode(.icon) }
@@ -2868,6 +3135,18 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             name += "." + originalExtension
         }
         guard name != url.lastPathComponent else { refreshStatus(); return }
+        let newExtension = (name as NSString).pathExtension
+        if AppSettings.warnBeforeChangingExtension, !isFolder, !originalExtension.isEmpty,
+           newExtension.lowercased() != originalExtension.lowercased() {
+            let msg = newExtension.isEmpty
+                ? L("确定要移除扩展名“.\(originalExtension)”吗？这可能会导致文件无法用原应用打开。")
+                : L("确定要将扩展名从“.\(originalExtension)”更改为“.\(newExtension)”吗？")
+            guard Dialog.confirm(title: L("更改文件扩展名"), message: msg,
+                                 confirmTitle: L("使用“.\(newExtension)”"), window: view.window) else {
+                refreshStatus()
+                return
+            }
+        }
         let destination = url.deletingLastPathComponent().appendingPathComponent(name)
         guard !FileManager.default.fileExists(atPath: destination.path) else {
             Dialog.alert(title: L("重命名失败"), message: L("已存在同名项目。"), window: view.window)
@@ -3019,6 +3298,11 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     func trashSelectedItems(confirm: Bool) {
         let urls = selectedURLs()
         guard !urls.isEmpty else { return }
+        // 已在废纸篓内的项目：⌘⌫ / Delete 直接永久删除（适配访达废纸篓快捷键删除）
+        if urls.allSatisfy({ FileOperations.isInTrash($0) }) {
+            deleteSelectedPermanentlyItems(confirm: confirm && (AppSettings.warnBeforeEmptyingTrash || AppSettings.confirmBeforeDelete))
+            return
+        }
         // 无废纸篓的卷（NAS / U 盘等）：所有入口（右键、Delete、工具栏）都不再尝试移到废纸篓，
         // 避免系统弹出「宗卷没有废纸篓」的错误框；用户可用「直接删除」。
         guard urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else {
@@ -3036,9 +3320,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     @objc func deleteSelectedPermanently() {
+        deleteSelectedPermanentlyItems(confirm: AppSettings.confirmBeforeDelete)
+    }
+
+    func deleteSelectedPermanentlyItems(confirm: Bool) {
         let urls = selectedURLs()
         guard !urls.isEmpty else { return }
-        if AppSettings.confirmBeforeDelete {
+        if confirm {
             let message = urls.count == 1
                 ? L("确定要永久删除“\(urls[0].lastPathComponent)”吗？此操作不可恢复。")
                 : L("确定要永久删除选中的 \(urls.count) 个项目吗？此操作不可恢复。")
@@ -3068,19 +3356,20 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let contentType = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
             ?? UTType(filenameExtension: url.pathExtension)
             ?? .data
-        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
-        // 若用户把文件夹默认打开方式设为 XSpace，同步更新系统全局 NSFileViewer，让其他软件的「在访达中显示」也切进 XSpace
         if contentType.conforms(to: .folder),
-           let bundleID = Bundle(url: appURL)?.bundleIdentifier {
-            UserDefaults.standard.addSuite(named: UserDefaults.globalDomain)
-            if bundleID == Bundle.main.bundleIdentifier {
-                CFPreferencesSetAppValue("NSFileViewer" as CFString, bundleID as CFString, kCFPreferencesAnyApplication)
-                CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
-            } else if bundleID == "com.apple.finder" {
-                CFPreferencesSetAppValue("NSFileViewer" as CFString, nil, kCFPreferencesAnyApplication)
-                CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+           let bundleID = Bundle(url: appURL)?.bundleIdentifier,
+           bundleID == Bundle.main.bundleIdentifier || bundleID == "com.apple.finder" {
+            DefaultFileManager.set(appURL) { [weak self] change in
+                if !change.viewerApplied || !change.folderApplied {
+                    Dialog.alert(title: change.title, message: change.summary, window: self?.view.window)
+                } else {
+                    NSWorkspace.shared.open([url], withApplicationAt: appURL,
+                                            configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+                }
             }
+            return
         }
+        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
         NSWorkspace.shared.open([url], withApplicationAt: appURL,
                                 configuration: NSWorkspace.OpenConfiguration(),
                                 completionHandler: nil)
@@ -3121,8 +3410,13 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     private func urlFirst(_ urls: [URL]) -> Bool { urls.isEmpty }
 
     @objc func openInTerminal() {
-        guard let url = selectedURLs().first ?? Optional(currentURL) else { return }
-        FileOperations.openInTerminal(url)
+        let directory: URL
+        if let selected = selectedURLs().first {
+            directory = isDirectory(selected) ? selected : selected.deletingLastPathComponent()
+        } else {
+            directory = currentURL
+        }
+        FileOperations.openInTerminal(directory, window: view.window)
     }
 
     @objc func revealInFinder() {
@@ -3258,8 +3552,8 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             if blankOnly.contains(id) {
                 guard onBlank else { continue }              // 文件上右键不显示这三项
                 if id == .paste && !canPaste { continue }    // 剪贴板无文件则完全隐藏「粘贴」
-            } else if onBlank {
-                continue                                     // 空白处右键只保留上面的三项
+            } else if onBlank && id != .openInTerminal && id != .versionControl {
+                continue
             }
 
             switch id {
@@ -3299,8 +3593,10 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             case .paste:
                 add(L("粘贴到此处"), #selector(pasteHere), "v")
             case .trash:
-                // 无废纸篓的卷（NAS / U 盘等）不显示「移到废纸篓」，避免出现无法完成的菜单项
-                guard hasSelection, urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else { break }
+                // 无废纸篓的卷（NAS / U 盘等）或已在废纸篓内的项目不显示「移到废纸篓」
+                guard hasSelection,
+                      !urls.allSatisfy({ FileOperations.isInTrash($0) }),
+                      urls.allSatisfy({ FileOperations.supportsTrash(at: $0) }) else { break }
                 add(L("移到废纸篓"), #selector(trashSelected), enabled: true)
             case .copyPath:
                 add(L("拷贝路径"), #selector(copyPath), enabled: hasSelection)
@@ -3312,6 +3608,11 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 add(L("刷新"), #selector(refresh), "r")
             case .sort:
                 menu.addItem(sortSubMenuItem())
+            case .versionControl:
+                if let item = VersionControlUI.shared.menu(for: urls, directory: currentURL, onBlank: onBlank,
+                                                           refresh: { [weak self] in self?.refresh() }) {
+                    menu.addItem(item)
+                }
             case .sevenZip:
                 // 压缩包右键显示解压组，其余显示压缩组；位置由偏好设置中的顺序决定
                 guard hasSelection else { break }
@@ -3320,8 +3621,103 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             }
         }
 
+        // 访达风格颜色标签点选行与子菜单（与访达互通）
+        if hasSelection && !onBlank {
+            menu.addItem(.separator())
+            appendFinderTagItems(to: menu, for: urls)
+        }
+
         sanitizeSeparators(in: menu)
         return menu
+    }
+
+    private func appendFinderTagItems(to menu: NSMenu, for urls: [URL]) {
+        let configured = AppSettings.finderTags
+        let activeTags: [FinderTagItem] = urls.first.map { FinderTags.readTags(for: $0) } ?? []
+        let picker = ContextMenuTagPickerView(tags: configured, activeTags: activeTags) { [weak self] tag in
+            self?.toggleFinderTag(tag, on: urls)
+        }
+        let pickerItem = NSMenuItem()
+        pickerItem.view = picker
+        menu.addItem(pickerItem)
+
+        let tagsMenuItem = NSMenuItem(title: L("标签…"), action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for tag in configured {
+            let item = NSMenuItem(title: tag.displayName, action: #selector(toggleTagFromSubmenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = tag.color.dotImage(diameter: 10)
+            item.state = activeTags.contains(where: { tag.matches($0.name) }) ? .on : .off
+            item.representedObject = (tag, urls)
+            sub.addItem(item)
+        }
+        sub.addItem(.separator())
+        let clearItem = NSMenuItem(title: L("清除所有标签"), action: #selector(clearTagsFromSubmenu(_:)), keyEquivalent: "")
+        clearItem.target = self
+        clearItem.representedObject = urls
+        clearItem.isEnabled = urls.contains { !FinderTags.readTags(for: $0).isEmpty }
+        sub.addItem(clearItem)
+        tagsMenuItem.submenu = sub
+        menu.addItem(tagsMenuItem)
+    }
+
+    private func toggleFinderTag(_ tag: FinderTagItem, on urls: [URL]) {
+        let snapshots = urls.map { ($0, FinderTags.readTags(for: $0)) }
+        guard FinderTags.toggleTag(tag, on: urls) else { return }
+        let label = urls.count == 1
+            ? L("更改标签（\(urls[0].lastPathComponent)）")
+            : L("更改 \(urls.count) 个项目的标签")
+        FileUndoStack.shared.record(label) {
+            for (url, previousTags) in snapshots {
+                FinderTags.writeTags(previousTags, to: url)
+            }
+        }
+        reloadTagsInPlace(for: urls)
+    }
+
+    @objc private func toggleTagFromSubmenu(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? (FinderTagItem, [URL]) else { return }
+        toggleFinderTag(payload.0, on: payload.1)
+    }
+
+    @objc private func clearTagsFromSubmenu(_ sender: NSMenuItem) {
+        guard let urls = sender.representedObject as? [URL] else { return }
+        let snapshots = urls.map { ($0, FinderTags.readTags(for: $0)) }
+        guard FinderTags.clearTags(on: urls) else { return }
+        let label = urls.count == 1
+            ? L("清除标签（\(urls[0].lastPathComponent)）")
+            : L("清除 \(urls.count) 个项目的标签")
+        FileUndoStack.shared.record(label) {
+            for (url, previousTags) in snapshots {
+                FinderTags.writeTags(previousTags, to: url)
+            }
+        }
+        reloadTagsInPlace(for: urls)
+    }
+
+    private func reloadTagsInPlace(for urls: [URL]) {
+        let updated = Set(urls.map(\.standardizedFileURL))
+        func refreshItem(_ item: inout FileItem) {
+            let newTags = FinderTags.readTags(for: item.url)
+            item.tags = newTags
+            let baseIcon = IconCache.icon(for: item.url, isDirectory: item.isDirectory)
+            if item.isDirectory, let primary = FinderTags.primaryColor(for: newTags) {
+                item.icon = FinderTags.tintedFolderIcon(base: baseIcon, color: primary)
+            } else {
+                item.icon = baseIcon
+            }
+        }
+        for i in items.indices where updated.contains(items[i].url.standardizedFileURL) {
+            refreshItem(&items[i])
+        }
+        for i in displayedItems.indices where updated.contains(displayedItems[i].url.standardizedFileURL) {
+            refreshItem(&displayedItems[i])
+        }
+        if viewMode == .list {
+            tableView.reloadData()
+        } else {
+            collectionView.reloadData()
+        }
     }
 
     /// 空白处右键菜单里的「新建文件」子菜单（自动读取系统/WPS 对应的彩色文件图标）
@@ -3512,18 +3908,23 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let cell = tableView.makeView(withIdentifier: cellID, owner: self) as? NSTableCellView ?? {
             let newCell = FileTableCellView(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
             newCell.identifier = cellID
-            let imageView = IconPassthroughImageView(frame: NSRect(x: 4, y: 2, width: 18, height: 18))
+            let imageView = IconPassthroughImageView(frame: NSRect(x: 4, y: 3, width: 18, height: 18))
             imageView.imageScaling = .scaleProportionallyUpOrDown
+            imageView.imageAlignment = .alignCenter
             newCell.addSubview(imageView)
             newCell.imageView = imageView
             let text = IconPassthroughTextField(labelWithString: "")
             text.frame = NSRect(x: 26, y: 3, width: 170, height: 18)
             text.lineBreakMode = .byTruncatingMiddle
-            text.autoresizingMask = [.width]   // 列宽变化时文字域跟着单元格伸缩
             newCell.addSubview(text)
             newCell.textField = text
             return newCell
         }()
+        if let versionCell = cell as? FileTableCellView {
+            versionCell.versionBadge.badges = column.identifier.rawValue == "name" ? badges(for: item) : []
+            versionCell.tagDots.tags = column.identifier.rawValue == "name" ? item.tags : []
+            versionCell.toolTip = versionCell.versionBadge.toolTip
+        }
         switch column.identifier.rawValue {
         case "name":
             cell.imageView?.image = item.icon
@@ -3731,7 +4132,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         guard dropHintURL != url else { return }
         dropHintURL = url
         if let url {
-            statusLabel.stringValue = L("松开即移入") + "「\(url.lastPathComponent)」"
+            statusLabel.stringValue = L("松开即移入") + "「\(QuickAccessItem.localizedDisplayName(for: url))」"
         } else {
             refreshStatus()
         }
@@ -3782,6 +4183,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
             .layoutAttributesForItem(at: indexPath)?.frame.width ?? effectiveIconCellWidth
         iconItem.configure(with: displayedItems[indexPath.item], paneIndex: index,
                            cellWidth: cellWidth, iconSize: currentIconSize)
+        iconItem.applyVersionBadges(badges(for: displayedItems[indexPath.item]))
         // 只给真正进入可视范围的格子排缩略图任务；大图目录不再在进入时全量解码
         requestThumbnailIfNeeded(at: indexPath.item)
         return iconItem
@@ -3840,8 +4242,8 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         let indexPath = collectionView.indexPathForItem(at: point)
         let onBlank = indexPath == nil
         if let indexPath {
-            if !collectionView.selectionIndexes.contains(indexPath.item) {
-                collectionView.selectItems(at: [indexPath], scrollPosition: [])
+            if !collectionView.selectionIndexPaths.contains(indexPath) {
+                collectionView.selectionIndexPaths = [indexPath]
             }
         } else {
             collectionView.deselectAll(nil)
@@ -4000,19 +4402,45 @@ final class PathBarView: NSView {
 
 /// 面包屑路径控件：点中路径元件走原来的跳转逻辑，点空白区域不拦截（交给父视图）
 final class PanePathControl: NSPathControl {
-    /// 当位于当前用户主目录（如 /Users/macbook）下的子目录时，隐藏前导的「macbook」，
-    /// 让路径栏直接从「桌面 / 下载 / 文稿 / 图片」等第一级目录开始显示。
+    /// 当位于当前用户主目录或 iCloud 云盘下时折叠冗余前缀，并统一所有元件的访达图标与中文名称。
     func setDisplayURL(_ targetURL: URL) {
         self.url = targetURL
-        let homePath = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        let homePath = home.standardizedFileURL.path
+        let icloudPath = home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true).standardizedFileURL.path
         let targetPath = targetURL.standardizedFileURL.path
-        guard targetPath.hasPrefix(homePath + "/") else { return }
 
         var items = self.pathItems
-        if items.count > 1, items.first?.url?.standardizedFileURL.path == homePath {
+        if targetPath == icloudPath || targetPath.hasPrefix(icloudPath + "/") {
+            if let idx = items.firstIndex(where: { $0.url?.standardizedFileURL.path == icloudPath }) {
+                items = Array(items[idx...])
+            }
+        } else if targetPath.hasPrefix(homePath + "/"),
+                  items.count > 1,
+                  items.first?.url?.standardizedFileURL.path == homePath {
             items.removeFirst()
-            self.pathItems = items
         }
+
+        for item in items {
+            guard let itemURL = item.url else { continue }
+            item.title = QuickAccessItem.localizedDisplayName(for: itemURL)
+            let icon = IconCache.chromeDirectoryIcon(for: itemURL)
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+        }
+        self.pathItems = items
+    }
+
+    /// 虚拟视图（最近使用 / 颜色标签 / 全盘搜索）的路径栏展示，与左侧边栏及标签页图标保持一致。
+    func setVirtualDisplay(title: String, icon: NSImage?) {
+        let item = NSPathControlItem()
+        item.title = title
+        if let icon {
+            icon.size = NSSize(width: 16, height: 16)
+            item.image = icon
+        }
+        self.pathItems = [item]
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
