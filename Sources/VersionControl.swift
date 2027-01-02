@@ -135,6 +135,492 @@ struct WorkingCopy: Equatable {
         }
         return try run(["push", "--no-mirror", "--no-follow-tags", "--", remote, "HEAD:" + destination])
     }
+
+    // MARK: - 分支、合并与冲突处理
+
+    func currentGitBranch() -> String? {
+        guard kind == .git else { return nil }
+        let out = try? run(["symbolic-ref", "--quiet", "--short", "HEAD"]).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (out?.isEmpty == false) ? out : nil
+    }
+
+    func gitBranches() -> [String] {
+        guard kind == .git else { return [] }
+        let current = currentGitBranch()
+        guard let out = try? run(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]).text else {
+            return []
+        }
+        return out.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != current && !$0.hasSuffix("/HEAD") }
+    }
+
+    var isGitMergeInProgress: Bool {
+        guard kind == .git else { return false }
+        return FileManager.default.fileExists(atPath: root.appendingPathComponent(".git/MERGE_HEAD").path)
+    }
+
+    func mergeGit(branch: String, strategy: GitMergeStrategy) throws -> VersionControlOutput {
+        var args = ["merge"]
+        switch strategy {
+        case .standard: break
+        case .noFastForward: args.append("--no-ff")
+        case .squash: args.append("--squash")
+        }
+        args.append(contentsOf: ["--", branch])
+        return try run(args)
+    }
+
+    func abortGitMerge() throws -> VersionControlOutput {
+        try run(["merge", "--abort"])
+    }
+
+    func svnURL() -> String? {
+        guard kind == .svn else { return nil }
+        let out = try? run(["info", "--show-item", "url"]).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (out?.isEmpty == false) ? out : nil
+    }
+
+    func svnReposRootURL() -> String? {
+        guard kind == .svn else { return nil }
+        let out = try? run(["info", "--show-item", "repos-root-url"]).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (out?.isEmpty == false) ? out : nil
+    }
+
+    func mergeSVN(sourceURL: String, revisionRange: String, dryRun: Bool) throws -> VersionControlOutput {
+        var args = ["merge", "--accept", "postpone"]
+        if dryRun { args.append("--dry-run") }
+        let rev = revisionRange.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rev.isEmpty {
+            if rev.contains(":") {
+                args.append(contentsOf: ["-r", rev])
+            } else {
+                args.append(contentsOf: ["-c", rev])
+            }
+        }
+        args.append(contentsOf: ["--", sourceURL])
+        return try run(args)
+    }
+
+    func markResolved(_ relativePath: String) throws -> VersionControlOutput {
+        if kind == .git {
+            return try run(["add"] + targets([relativePath]))
+        }
+        return try run(["resolve", "--accept", "working"] + targets([relativePath]))
+    }
+
+    func conflictedPaths(in paths: [String]) throws -> [String] {
+        let all = try changes(in: paths)
+        return all.filter(\.conflicted).map(\.path)
+    }
+
+    // MARK: - 双栏对比差异构建
+
+    func fileDiffs(in paths: [String]) throws -> [FileDiffDocument] {
+        let t = targets(paths)
+        let rawPatch: String
+        if kind == .git {
+            let hasHead = (try? run(["rev-parse", "--verify", "--quiet", "HEAD"])) != nil
+            if hasHead {
+                rawPatch = (try? run(["diff", "--no-ext-diff", "--no-textconv", "-U999999", "HEAD"] + t).text) ?? ""
+            } else {
+                let staged = (try? run(["diff", "--no-ext-diff", "--no-textconv", "-U999999", "--cached"] + t).text) ?? ""
+                let work = (try? run(["diff", "--no-ext-diff", "--no-textconv", "-U999999"] + t).text) ?? ""
+                rawPatch = [staged, work].filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+        } else {
+            rawPatch = (try? run(["diff", "--internal-diff", "-x", "-U999999", "--"] + (paths.isEmpty ? ["."] : paths)).text) ?? ""
+        }
+        return UnifiedDiffParser.parse(rawPatch, kind: kind)
+    }
+}
+
+enum GitMergeStrategy: Int, CaseIterable {
+    case standard = 0
+    case noFastForward = 1
+    case squash = 2
+
+    var title: String {
+        switch self {
+        case .standard: return L("普通合并（允许快进）")
+        case .noFastForward: return L("总是创建合并提交 (--no-ff)")
+        case .squash: return L("压缩提交 (--squash)")
+        }
+    }
+}
+
+// MARK: - 双栏差异数据模型与统一 Diff 解析
+
+enum DiffRowKind: Equatable {
+    case unchanged
+    case added
+    case deleted
+    case modified
+    case info
+}
+
+struct DiffRow: Equatable {
+    let leftLine: Int?
+    let leftText: String
+    let rightLine: Int?
+    let rightText: String
+    let kind: DiffRowKind
+}
+
+struct FileDiffDocument {
+    let path: String
+    let leftTitle: String
+    let rightTitle: String
+    let rows: [DiffRow]
+    let additions: Int
+    let deletions: Int
+    let rawPatch: String
+
+    /// 每个差异块首行的索引列表，用于「上一处 / 下一处差异」快速跳转。
+    var hunkStartRows: [Int] {
+        var result: [Int] = []
+        var inDiff = false
+        for (idx, row) in rows.enumerated() {
+            let isDiff = (row.kind == .added || row.kind == .deleted || row.kind == .modified)
+            if isDiff && !inDiff { result.append(idx) }
+            inDiff = isDiff
+        }
+        return result
+    }
+}
+
+enum UnifiedDiffParser {
+    static func parse(_ patch: String, kind: VersionControlKind) -> [FileDiffDocument] {
+        guard !patch.isEmpty else { return [] }
+        let sections = splitSections(patch, kind: kind)
+        return sections.compactMap { parseSection($0, kind: kind) }
+    }
+
+    private static func splitSections(_ patch: String, kind: VersionControlKind) -> [String] {
+        let lines = patch.components(separatedBy: "\n")
+        var sections: [[String]] = []
+        var current: [String] = []
+        for line in lines {
+            let isHeader = (kind == .git && line.hasPrefix("diff --git "))
+                || (kind == .svn && line.hasPrefix("Index: "))
+            if isHeader, !current.isEmpty {
+                sections.append(current)
+                current = [line]
+            } else {
+                current.append(line)
+            }
+        }
+        if !current.isEmpty { sections.append(current) }
+        return sections.map { $0.joined(separator: "\n") }
+    }
+
+    private static func parseSection(_ section: String, kind: VersionControlKind) -> FileDiffDocument? {
+        let lines = section.components(separatedBy: "\n")
+        var path = ""
+        var leftLabel = kind == .git ? "HEAD" : "BASE"
+        var rightLabel = L("工作区")
+        var rows: [DiffRow] = []
+        var additions = 0
+        var deletions = 0
+        var leftNo = 0
+        var rightNo = 0
+        var inHunk = false
+        var pendingDeleted: [(Int, String)] = []
+        var pendingAdded: [(Int, String)] = []
+
+        func flushPending() {
+            let count = max(pendingDeleted.count, pendingAdded.count)
+            guard count > 0 else { return }
+            for i in 0..<count {
+                let d = i < pendingDeleted.count ? pendingDeleted[i] : nil
+                let a = i < pendingAdded.count ? pendingAdded[i] : nil
+                switch (d, a) {
+                case let (del?, add?):
+                    rows.append(DiffRow(leftLine: del.0, leftText: del.1, rightLine: add.0, rightText: add.1, kind: .modified))
+                case let (del?, nil):
+                    rows.append(DiffRow(leftLine: del.0, leftText: del.1, rightLine: nil, rightText: "", kind: .deleted))
+                case let (nil, add?):
+                    rows.append(DiffRow(leftLine: nil, leftText: "", rightLine: add.0, rightText: add.1, kind: .added))
+                case (nil, nil):
+                    break
+                }
+            }
+            pendingDeleted.removeAll(keepingCapacity: true)
+            pendingAdded.removeAll(keepingCapacity: true)
+        }
+
+        for line in lines {
+            if line.hasPrefix("Index: ") {
+                path = String(line.dropFirst("Index: ".count))
+                continue
+            }
+            if line.hasPrefix("diff --git ") {
+                let comps = line.split(separator: " ")
+                if comps.count >= 4 {
+                    let bPart = String(comps[3])
+                    path = bPart.hasPrefix("b/") ? String(bPart.dropFirst(2)) : bPart
+                }
+                continue
+            }
+            if line.hasPrefix("--- ") {
+                let raw = String(line.dropFirst(4))
+                if raw != "/dev/null" {
+                    let cleaned = raw.hasPrefix("a/") ? String(raw.dropFirst(2)) : raw
+                    if path.isEmpty { path = cleaned.components(separatedBy: "\t").first ?? cleaned }
+                    leftLabel = raw
+                } else {
+                    leftLabel = L("（新增文件）")
+                }
+                continue
+            }
+            if line.hasPrefix("+++ ") {
+                let raw = String(line.dropFirst(4))
+                if raw != "/dev/null" {
+                    let cleaned = raw.hasPrefix("b/") ? String(raw.dropFirst(2)) : raw
+                    if path.isEmpty { path = cleaned.components(separatedBy: "\t").first ?? cleaned }
+                    rightLabel = raw
+                } else {
+                    rightLabel = L("（已删除文件）")
+                }
+                continue
+            }
+            if line.hasPrefix("Binary files ") || line.hasPrefix("Cannot display: file marked as a binary type") {
+                flushPending()
+                rows.append(DiffRow(leftLine: nil, leftText: line, rightLine: nil, rightText: line, kind: .info))
+                continue
+            }
+            if line.hasPrefix("@@ ") {
+                flushPending()
+                if let parsed = parseHunkHeader(line) {
+                    leftNo = parsed.leftStart
+                    rightNo = parsed.rightStart
+                }
+                inHunk = true
+                continue
+            }
+            guard inHunk else { continue }
+            if line.hasPrefix("\\ No newline at end of file") { continue }
+            if line.hasPrefix("-") {
+                pendingDeleted.append((leftNo, String(line.dropFirst())))
+                leftNo += 1
+                deletions += 1
+            } else if line.hasPrefix("+") {
+                pendingAdded.append((rightNo, String(line.dropFirst())))
+                rightNo += 1
+                additions += 1
+            } else if line.hasPrefix(" ") {
+                flushPending()
+                let text = String(line.dropFirst())
+                rows.append(DiffRow(leftLine: leftNo, leftText: text, rightLine: rightNo, rightText: text, kind: .unchanged))
+                leftNo += 1
+                rightNo += 1
+            }
+        }
+        flushPending()
+        guard !path.isEmpty || !rows.isEmpty else { return nil }
+        return FileDiffDocument(
+            path: path.isEmpty ? L("差异") : path,
+            leftTitle: leftLabel,
+            rightTitle: rightLabel,
+            rows: rows,
+            additions: additions,
+            deletions: deletions,
+            rawPatch: section
+        )
+    }
+
+    private static func parseHunkHeader(_ line: String) -> (leftStart: Int, rightStart: Int)? {
+        // @@ -12,7 +12,9 @@ ...
+        let parts = line.split(separator: " ")
+        guard parts.count >= 3 else { return nil }
+        let leftRaw = parts[1].dropFirst().split(separator: ",").first.flatMap { Int($0) } ?? 1
+        let rightRaw = parts[2].dropFirst().split(separator: ",").first.flatMap { Int($0) } ?? 1
+        return (leftRaw, rightRaw)
+    }
+}
+
+// MARK: - VS Code 风格冲突标记解析与合并引擎
+
+enum ConflictResolution: Equatable {
+    case unresolved
+    case acceptCurrent
+    case acceptIncoming
+    case acceptBothCurrentFirst
+    case acceptBothIncomingFirst
+}
+
+struct ConflictHunk: Equatable {
+    let index: Int
+    let startLine: Int
+    let currentLabel: String
+    let incomingLabel: String
+    let currentLines: [String]
+    let baseLines: [String]?
+    let incomingLines: [String]
+    var resolution: ConflictResolution = .unresolved
+
+    func resolvedLines() -> [String] {
+        switch resolution {
+        case .unresolved:
+            var raw: [String] = ["<<<<<<< \(currentLabel)"]
+            raw.append(contentsOf: currentLines)
+            if let baseLines {
+                raw.append("||||||| base")
+                raw.append(contentsOf: baseLines)
+            }
+            raw.append("=======")
+            raw.append(contentsOf: incomingLines)
+            raw.append(">>>>>>> \(incomingLabel)")
+            return raw
+        case .acceptCurrent:
+            return currentLines
+        case .acceptIncoming:
+            return incomingLines
+        case .acceptBothCurrentFirst:
+            return currentLines + incomingLines
+        case .acceptBothIncomingFirst:
+            return incomingLines + currentLines
+        }
+    }
+}
+
+struct ConflictDocument {
+    enum Segment: Equatable {
+        case common([String])
+        case conflict(Int) // index into hunks
+    }
+
+    let segments: [Segment]
+    var hunks: [ConflictHunk]
+
+    static func parse(_ content: String) -> ConflictDocument {
+        let lines = content.components(separatedBy: "\n")
+        var segments: [Segment] = []
+        var hunks: [ConflictHunk] = []
+        var common: [String] = []
+
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.hasPrefix("<<<<<<<") {
+                if !common.isEmpty {
+                    segments.append(.common(common))
+                    common.removeAll(keepingCapacity: true)
+                }
+                let startLine = i + 1
+                let currentLabel = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                var currentLines: [String] = []
+                var baseLines: [String]? = nil
+                var incomingLines: [String] = []
+                var incomingLabel = ""
+                var phase = 0 // 0=current, 1=base, 2=incoming
+                var closed = false
+                i += 1
+                while i < lines.count {
+                    let cur = lines[i]
+                    if phase == 0, cur.hasPrefix("|||||||") {
+                        baseLines = []
+                        phase = 1
+                    } else if phase < 2, cur.hasPrefix("=======") {
+                        phase = 2
+                    } else if phase == 2, cur.hasPrefix(">>>>>>>") {
+                        incomingLabel = String(cur.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+                        closed = true
+                        i += 1
+                        break
+                    } else {
+                        if phase == 0 { currentLines.append(cur) }
+                        else if phase == 1 { baseLines?.append(cur) }
+                        else { incomingLines.append(cur) }
+                    }
+                    i += 1
+                }
+                if closed {
+                    let idx = hunks.count
+                    hunks.append(ConflictHunk(
+                        index: idx,
+                        startLine: startLine,
+                        currentLabel: currentLabel.isEmpty ? "HEAD" : currentLabel,
+                        incomingLabel: incomingLabel.isEmpty ? "Incoming" : incomingLabel,
+                        currentLines: currentLines,
+                        baseLines: baseLines,
+                        incomingLines: incomingLines
+                    ))
+                    segments.append(.conflict(idx))
+                } else {
+                    common.append(line)
+                    common.append(contentsOf: currentLines)
+                    if let baseLines { common.append(contentsOf: baseLines) }
+                    common.append(contentsOf: incomingLines)
+                }
+            } else {
+                common.append(line)
+                i += 1
+            }
+        }
+        if !common.isEmpty { segments.append(.common(common)) }
+        return ConflictDocument(segments: segments, hunks: hunks)
+    }
+
+    func renderResult() -> String {
+        var out: [String] = []
+        for seg in segments {
+            switch seg {
+            case .common(let lines): out.append(contentsOf: lines)
+            case .conflict(let idx): out.append(contentsOf: hunks[idx].resolvedLines())
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// 供冲突解决器上方左右双栏同步展示（左：当前更改，右：传入更改，自动补齐对齐行）。
+    func alignedComparisonRows() -> [DiffRow] {
+        var rows: [DiffRow] = []
+        var leftNo = 1
+        var rightNo = 1
+        for seg in segments {
+            switch seg {
+            case .common(let lines):
+                for line in lines {
+                    rows.append(DiffRow(leftLine: leftNo, leftText: line, rightLine: rightNo, rightText: line, kind: .unchanged))
+                    leftNo += 1
+                    rightNo += 1
+                }
+            case .conflict(let idx):
+                let hunk = hunks[idx]
+                rows.append(DiffRow(
+                    leftLine: nil,
+                    leftText: "── 冲突 #\(idx + 1) · 当前 (\(hunk.currentLabel)) ──",
+                    rightLine: nil,
+                    rightText: "── 冲突 #\(idx + 1) · 传入 (\(hunk.incomingLabel)) ──",
+                    kind: .info
+                ))
+                let count = max(hunk.currentLines.count, hunk.incomingLines.count)
+                for k in 0..<max(1, count) {
+                    let hasL = k < hunk.currentLines.count
+                    let hasR = k < hunk.incomingLines.count
+                    rows.append(DiffRow(
+                        leftLine: hasL ? leftNo : nil,
+                        leftText: hasL ? hunk.currentLines[k] : "",
+                        rightLine: hasR ? rightNo : nil,
+                        rightText: hasR ? hunk.incomingLines[k] : "",
+                        kind: (hasL && hasR) ? .modified : (hasL ? .deleted : .added)
+                    ))
+                    if hasL { leftNo += 1 }
+                    if hasR { rightNo += 1 }
+                }
+            }
+        }
+        return rows
+    }
+
+    var unresolvedCount: Int {
+        hunks.filter { $0.resolution == .unresolved }.count
+    }
+
+    static func containsConflictMarkers(_ text: String) -> Bool {
+        text.contains("<<<<<<<") && text.contains("=======") && text.contains(">>>>>>>")
+    }
 }
 
 struct VersionedChange {

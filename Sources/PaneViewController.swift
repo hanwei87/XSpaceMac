@@ -3350,11 +3350,70 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         refresh()
     }
 
+    @objc func openWithAppOnce(_ sender: NSMenuItem) {
+        let urls = selectedURLs()
+        guard !urls.isEmpty, let appURL = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(urls, withApplicationAt: appURL,
+                                configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+    }
+
     @objc func openAlwaysWith(_ sender: NSMenuItem) {
-        guard let url = selectedURLs().first,
-              let appURL = sender.representedObject as? URL else { return }
-        let contentType = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType)
-            ?? UTType(filenameExtension: url.pathExtension)
+        let urls = selectedURLs()
+        guard !urls.isEmpty, let appURL = sender.representedObject as? URL else { return }
+        applyOpenWith(urls: urls, appURL: appURL, setAsDefault: true)
+    }
+
+    @objc func chooseOtherAppToOpen(_ sender: NSMenuItem) {
+        let urls = selectedURLs()
+        guard !urls.isEmpty else { return }
+        let defaultChecked = (sender.representedObject as? Bool) ?? false
+        presentFinderOpenWithPanel(for: urls, defaultAlwaysOpenWith: defaultChecked)
+    }
+
+    /// 参考访达「打开方式 → 其他…」面板：浏览本机 `/Applications` 选择任意程序，并可勾选「始终以此方式打开」设为默认。
+    private func presentFinderOpenWithPanel(for urls: [URL], defaultAlwaysOpenWith: Bool) {
+        let panel = NSOpenPanel()
+        panel.title = L("选择应用程序")
+        panel.prompt = L("打开")
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 42))
+        let alwaysCheck = NSButton(checkboxWithTitle: L("始终以此方式打开（设为该类型文件的默认应用）"), target: nil, action: nil)
+        alwaysCheck.state = defaultAlwaysOpenWith ? .on : .off
+        alwaysCheck.frame = NSRect(x: 12, y: 10, width: 356, height: 22)
+        accessory.addSubview(alwaysCheck)
+        panel.accessoryView = accessory
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let appURL = panel.url else { return }
+            self?.applyOpenWith(urls: urls, appURL: appURL, setAsDefault: alwaysCheck.state == .on)
+        }
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
+    }
+
+    private func applyOpenWith(urls: [URL], appURL: URL, setAsDefault: Bool) {
+        guard let first = urls.first else { return }
+        let appName = (Bundle(url: appURL)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle(url: appURL)?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? FileManager.default.displayName(atPath: appURL.path)
+
+        if !setAsDefault {
+            NSWorkspace.shared.open(urls, withApplicationAt: appURL,
+                                    configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            return
+        }
+
+        let contentType = (try? first.resourceValues(forKeys: [.contentTypeKey]).contentType)
+            ?? UTType(filenameExtension: first.pathExtension)
             ?? .data
         if contentType.conforms(to: .folder),
            let bundleID = Bundle(url: appURL)?.bundleIdentifier,
@@ -3363,19 +3422,26 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
                 if !change.viewerApplied || !change.folderApplied {
                     Dialog.alert(title: change.title, message: change.summary, window: self?.view.window)
                 } else {
-                    NSWorkspace.shared.open([url], withApplicationAt: appURL,
+                    NSWorkspace.shared.open(urls, withApplicationAt: appURL,
                                             configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
                 }
             }
             return
         }
-        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType)
-        NSWorkspace.shared.open([url], withApplicationAt: appURL,
-                                configuration: NSWorkspace.OpenConfiguration(),
-                                completionHandler: nil)
-        let appName = (Bundle(url: appURL)?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? FileManager.default.displayName(atPath: appURL.path)
-        statusLabel.stringValue = L("已设为“\(appName)”打开")
+
+        NSWorkspace.shared.setDefaultApplication(at: appURL, toOpen: contentType) { [weak self] error in
+            DispatchQueue.main.async {
+                if let error {
+                    Dialog.alert(title: L("无法设为默认应用"),
+                                 message: L("系统未接受将该文件类型默认关联到“\(appName)”：\(error.localizedDescription)"),
+                                 window: self?.view.window)
+                } else {
+                    self?.showTransientStatus(L("已将默认打开方式设为“\(appName)”"))
+                }
+                NSWorkspace.shared.open(urls, withApplicationAt: appURL,
+                                        configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+            }
+        }
     }
 
     @objc func computeHash(_ sender: NSMenuItem) {
@@ -3435,34 +3501,87 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
         refresh()
     }
 
-    /// “始终以此方式打开”子菜单：列出系统认可的应用，并把选中的应用设为该文件类型的默认打开方式
+    /// 参考访达「打开方式」子菜单：顶部显示默认应用、列出推荐应用，支持「其他…」浏览本机程序并勾选「始终以此方式打开」。
     private func alwaysOpenMenuItem(for urls: [URL]) -> NSMenuItem {
-        let item = NSMenuItem(title: L("始终以此方式打开"), action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: L("打开方式"), action: nil, keyEquivalent: "")
         let appMenu = NSMenu()
+        appMenu.autoenablesItems = false
+
+        func displayName(for appURL: URL) -> String {
+            let bundle = Bundle(url: appURL)
+            return (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                ?? FileManager.default.displayName(atPath: appURL.path)
+        }
+
+        func menuIcon(for appURL: URL) -> NSImage {
+            let icon = NSWorkspace.shared.icon(forFile: appURL.path)
+            icon.size = NSSize(width: 16, height: 16)
+            return icon
+        }
+
         if let url = urls.first {
             let apps = NSWorkspace.shared.urlsForApplications(toOpen: url)
-            let currentApp = NSWorkspace.shared.urlForApplication(toOpen: url)
-            for appURL in apps {
-                let bundle = Bundle(url: appURL)
-                let appName = (bundle?.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-                    ?? (bundle?.object(forInfoDictionaryKey: "CFBundleName") as? String)
-                    ?? FileManager.default.displayName(atPath: appURL.path)
-                let appItem = NSMenuItem(title: appName,
-                                         action: #selector(openAlwaysWith(_:)), keyEquivalent: "")
+            let currentApp = NSWorkspace.shared.urlForApplication(toOpen: url)?.standardizedFileURL
+
+            // 1. 顶部置顶默认应用（访达样式：“应用名（默认）”）
+            if let currentApp {
+                let defItem = NSMenuItem(title: displayName(for: currentApp) + L("（默认）"),
+                                         action: #selector(openWithAppOnce(_:)), keyEquivalent: "")
+                defItem.target = self
+                defItem.representedObject = currentApp
+                defItem.image = menuIcon(for: currentApp)
+                appMenu.addItem(defItem)
+                appMenu.addItem(.separator())
+            }
+
+            // 2. 其他系统推荐应用
+            let others = apps
+                .filter { $0.standardizedFileURL != currentApp }
+                .sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending }
+            for appURL in others {
+                let appItem = NSMenuItem(title: displayName(for: appURL),
+                                         action: #selector(openWithAppOnce(_:)), keyEquivalent: "")
                 appItem.target = self
                 appItem.representedObject = appURL
-                appItem.image = NSWorkspace.shared.icon(forFile: appURL.path)
-                if currentApp?.standardizedFileURL == appURL.standardizedFileURL { appItem.state = .on }
+                appItem.image = menuIcon(for: appURL)
                 appMenu.addItem(appItem)
             }
-            if apps.isEmpty {
-                let emptyItem = NSMenuItem(title: L("（没有可用应用）"), action: nil, keyEquivalent: "")
-                emptyItem.isEnabled = false
-                appMenu.addItem(emptyItem)
+
+            if !others.isEmpty { appMenu.addItem(.separator()) }
+
+            // 3. 「其他…」（浏览本机任意 .app，并可在面板中勾选「始终以此方式打开」）
+            let otherItem = NSMenuItem(title: L("其他…"), action: #selector(chooseOtherAppToOpen(_:)), keyEquivalent: "")
+            otherItem.target = self
+            otherItem.representedObject = false
+            appMenu.addItem(otherItem)
+
+            // 4. 「始终以此方式打开」二级子菜单：快速将推荐应用或本机任意程序设为默认
+            let alwaysItem = NSMenuItem(title: L("始终以此方式打开"), action: nil, keyEquivalent: "")
+            let alwaysSub = NSMenu()
+            alwaysSub.autoenablesItems = false
+            let sortedAll = apps.sorted { displayName(for: $0).localizedStandardCompare(displayName(for: $1)) == .orderedAscending }
+            for appURL in sortedAll {
+                let subApp = NSMenuItem(title: displayName(for: appURL),
+                                        action: #selector(openAlwaysWith(_:)), keyEquivalent: "")
+                subApp.target = self
+                subApp.representedObject = appURL
+                subApp.image = menuIcon(for: appURL)
+                if currentApp == appURL.standardizedFileURL { subApp.state = .on }
+                alwaysSub.addItem(subApp)
             }
+            if !sortedAll.isEmpty { alwaysSub.addItem(.separator()) }
+            let alwaysOther = NSMenuItem(title: L("选择其他程序并设为默认…"),
+                                         action: #selector(chooseOtherAppToOpen(_:)), keyEquivalent: "")
+            alwaysOther.target = self
+            alwaysOther.representedObject = true
+            alwaysSub.addItem(alwaysOther)
+            alwaysItem.submenu = alwaysSub
+            appMenu.addItem(alwaysItem)
         }
+
         item.submenu = appMenu
-        item.isEnabled = !urls.isEmpty && !(appMenu.items.first?.isEnabled == false)
+        item.isEnabled = !urls.isEmpty
         return item
     }
 
@@ -3535,6 +3654,7 @@ final class PaneViewController: NSViewController, NSTableViewDataSource, NSTable
     ///   文件上右键则显示文件操作项且不含这几项；「粘贴」在剪贴板无文件时完全隐藏。
     private func contextMenu(onBlank: Bool = false) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         let urls = selectedURLs()
         let hasSelection = !urls.isEmpty
         let singleFile = urls.count == 1 && !isDirectory(urls[0])
